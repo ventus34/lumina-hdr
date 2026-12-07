@@ -28,6 +28,15 @@ export function createAlphaModeSynchronizer(formatSelect, alphaSelect, note) {
   };
 }
 
+/** Show and label the compression quality slider for lossy formats (JPEG, WebP). */
+export function syncCompressionQualityControl(format, group, labelEl) {
+  const lossy = format === 'jpeg' || format === 'webp';
+  if (group) group.style.display = lossy ? 'block' : 'none';
+  if (lossy && labelEl) {
+    labelEl.textContent = format === 'webp' ? 'WebP Quality' : 'JPEG Quality';
+  }
+}
+
 /** Disable the original-pixels choice except for Radiance HDR output. */
 export function createPixelModeSynchronizer(formatSelect, pixelModeSelect, group) {
   const originalOption = pixelModeSelect.querySelector('option[value="original"]');

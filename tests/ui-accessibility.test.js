@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import {
   createAlphaModeSynchronizer,
   createPixelModeSynchronizer,
+  syncCompressionQualityControl,
 } from '../src/ui/accessibility.js';
 
 const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
@@ -133,4 +134,22 @@ test('portable styling avoids a font service and supports small screens and redu
   assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
   assert.match(css, /:focus-visible/);
   assert.match(css, /100dvh/);
+});
+
+test('compression quality slider is shown and labeled for both JPEG and WebP', () => {
+  const group = { style: { display: 'none' } };
+  const label = { textContent: '' };
+
+  syncCompressionQualityControl('jpeg', group, label);
+  assert.equal(group.style.display, 'block');
+  assert.equal(label.textContent, 'JPEG Quality');
+
+  syncCompressionQualityControl('webp', group, label);
+  assert.equal(group.style.display, 'block');
+  assert.equal(label.textContent, 'WebP Quality');
+
+  for (const format of ['png', 'png16pq', 'hdr']) {
+    syncCompressionQualityControl(format, group, label);
+    assert.equal(group.style.display, 'none');
+  }
 });

@@ -64,7 +64,7 @@ The generated HTML embeds the runtime dependencies' license texts in the `third-
 ## 🚀 Getting Started
 
 ### Prerequisites
-Use Node.js 24.19.x. The repository pins this version in `.nvmrc` and declares it in `package.json`.
+Use Node.js 24 LTS or newer. The repository targets Node 24 in `.nvmrc` and declares `>=24.19.0` in `package.json`.
 
 ### Installation
 1. Clone the repository to your local machine:

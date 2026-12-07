@@ -4,7 +4,7 @@ import { WebGLRenderer } from './renderer.js';
 import { generateSyntheticHDR } from './synthetic.js';
 import { exportImageBlob } from './services/export-image.js';
 import { processingClient } from './services/processing-client.js';
-import { initAccessibility } from './ui/accessibility.js';
+import { initAccessibility, syncCompressionQualityControl } from './ui/accessibility.js';
 import { applyGrade, getReferenceNits, linearToSrgb, renderSdrRgb } from './color/pipeline.js';
 import { createLatestOperationManager } from './app/latest-operation.js';
 import { commitRenderedImage } from './app/commit-rendered-image.js';
@@ -214,6 +214,7 @@ const el = {
   // Export
   selectExportFormat: document.getElementById('select-export-format'),
   jpegQualityGroup: document.getElementById('jpeg-quality-group'),
+  labelJpegQuality: document.querySelector('label[for="slider-jpeg-quality"]'),
   sliderJpegQuality: document.getElementById('slider-jpeg-quality'),
   valJpegQuality: document.getElementById('val-jpeg-quality'),
   btnExport: document.getElementById('btn-export'),
@@ -276,6 +277,7 @@ const el = {
   batchPresetsCustom: document.getElementById('batch-presets-custom'),
   batchSelectExportFormat: document.getElementById('batch-select-export-format'),
   batchJpegQualityGroup: document.getElementById('batch-jpeg-quality-group'),
+  batchLabelJpegQuality: document.querySelector('label[for="batch-slider-jpeg-quality"]'),
   batchSliderJpegQuality: document.getElementById('batch-slider-jpeg-quality'),
   batchValJpegQuality: document.getElementById('batch-val-jpeg-quality'),
   batchInputSuffix: document.getElementById('batch-input-suffix'),
@@ -559,7 +561,9 @@ let isApplyingPreset = false;
 function getCustomPresets() {
   try {
     const data = localStorage.getItem(PRESETS_STORAGE_KEY);
-    return data ? JSON.parse(data) : {};
+    if (!data) return {};
+    const parsed = JSON.parse(data);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   } catch (err) {
     console.error('Error reading presets from localStorage:', err);
     return {};
@@ -1176,14 +1180,13 @@ function setupBatchEventListeners() {
     }
   });
 
-  el.batchSelectExportFormat.addEventListener('change', (e) => {
-    const val = e.target.value;
-    if (val === 'jpeg') {
-      el.batchJpegQualityGroup.style.display = 'block';
-    } else {
-      el.batchJpegQualityGroup.style.display = 'none';
-    }
-  });
+  const syncBatchQuality = () => syncCompressionQualityControl(
+    el.batchSelectExportFormat.value,
+    el.batchJpegQualityGroup,
+    el.batchLabelJpegQuality
+  );
+  el.batchSelectExportFormat.addEventListener('change', syncBatchQuality);
+  syncBatchQuality();
 
   el.batchSliderJpegQuality.addEventListener('input', (e) => {
     el.batchValJpegQuality.textContent = `${e.target.value}%`;
@@ -1489,19 +1492,21 @@ function setupEventListeners() {
     }
   });
 
-  // Keyboard Arrow Key Navigation
+  // Keyboard Navigation & Shortcuts
   window.addEventListener('keydown', (e) => {
-    if (document.activeElement.tagName === 'INPUT' && document.activeElement.type !== 'range') {
-      return;
-    }
-    if (document.activeElement.tagName === 'SELECT' || document.activeElement.tagName === 'TEXTAREA') {
-      return;
-    }
-    if (document.activeElement.type === 'range') {
+    if (e.defaultPrevented) return;
+    const active = document.activeElement;
+    if (active?.isContentEditable || ['INPUT', 'SELECT', 'TEXTAREA'].includes(active?.tagName)) {
       return;
     }
 
-    if (galleryFiles.length > 1 && el.galleryBar && el.galleryBar.style.display !== 'none') {
+    if (e.key === 'Escape' && histogramState.expanded) {
+      e.preventDefault();
+      el.btnHistogramExpand.click();
+      return;
+    }
+
+    if (e.target !== el.canvas && galleryFiles.length > 1 && el.galleryBar && el.galleryBar.style.display !== 'none') {
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
         navigateGallery(-1);
@@ -1715,14 +1720,13 @@ function setupEventListeners() {
     requestRender();
   });
 
-  el.selectExportFormat.addEventListener('change', (e) => {
-    const format = e.target.value;
-    if (format === 'jpeg') {
-      el.jpegQualityGroup.style.display = 'block';
-    } else {
-      el.jpegQualityGroup.style.display = 'none';
-    }
-  });
+  const syncViewerQuality = () => syncCompressionQualityControl(
+    el.selectExportFormat.value,
+    el.jpegQualityGroup,
+    el.labelJpegQuality
+  );
+  el.selectExportFormat.addEventListener('change', syncViewerQuality);
+  syncViewerQuality();
 
   el.sliderJpegQuality.addEventListener('input', (e) => {
     el.valJpegQuality.textContent = `${e.target.value}%`;
@@ -1760,6 +1764,12 @@ function setupEventListeners() {
   window.addEventListener('pointerup', endPointer);
   window.addEventListener('pointercancel', endPointer);
   el.canvas.addEventListener('wheel', onWheel, { passive: false });
+  el.canvas.addEventListener('dblclick', () => {
+    if (!currentImage.data) return;
+    renderer.resetView();
+    requestRender();
+    showToast('Camera view reset');
+  });
 
   el.canvasContainer.addEventListener('lumina:accessibility', (e) => {
     const action = e.detail?.action;
@@ -1889,6 +1899,11 @@ function setupEventListeners() {
       observeAsyncOperation(loadExampleScene(idx), 'Error loading example');
     });
   }
+
+  window.addEventListener('pagehide', () => {
+    clearGalleryState();
+    processingClient.dispose();
+  });
 }
 
 
@@ -3112,8 +3127,9 @@ function updateHistogramTooltip() {
 
 // Single Image Export
 async function exportImage() {
-  if (!currentImage.data) return;
+  if (!currentImage.data || el.btnExport.disabled) return;
 
+  el.btnExport.disabled = true;
   const image = { ...currentImage };
   const options = { ...renderOptions };
   const format = el.selectExportFormat.value;
@@ -3140,6 +3156,7 @@ async function exportImage() {
     showToast(`Export error: ${err.message}`, 'error');
     console.error(err);
   } finally {
+    el.btnExport.disabled = false;
     hideLoading(loadingToken);
   }
 }
