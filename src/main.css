@@ -503,6 +503,8 @@ input[type="range"]:disabled::-webkit-slider-thumb {
   position: absolute;
   top: 20px;
   right: 20px;
+  max-width: calc(100% - 40px);
+  overflow-wrap: anywhere;
   background: rgba(15, 15, 23, 0.9);
   border: 1px solid var(--panel-border);
   color: var(--text-primary);

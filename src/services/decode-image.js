@@ -1,27 +1,9 @@
-const DEFAULT_MAX_BYTES = 512 * 1024 * 1024;
+import { assertImageBufferBudget, DEFAULT_MAX_DECODE_BYTES } from './image-buffer-budget.js';
+
+export { assertImageBufferBudget };
+
 const MAX_INPUT_BYTES = 512 * 1024 * 1024;
 const DECODE_TIMEOUT_MS = 60_000;
-
-/** Validate image dimensions and account for decoded pixel buffer memory. */
-export function assertImageBufferBudget(width, height, {
-  channels = 4,
-  bytesPerChannel = 4,
-  maxBytes = DEFAULT_MAX_BYTES,
-} = {}) {
-  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) {
-    throw new Error(`Invalid image dimensions: ${width}×${height}`);
-  }
-  if (!Number.isSafeInteger(channels) || channels <= 0 || !Number.isSafeInteger(bytesPerChannel) || bytesPerChannel <= 0) {
-    throw new Error('Invalid decoded image pixel layout.');
-  }
-  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new Error('Invalid decoded image memory limit.');
-  const pixels = width * height;
-  const byteLength = pixels * channels * bytesPerChannel;
-  if (!Number.isSafeInteger(pixels) || !Number.isSafeInteger(byteLength) || byteLength > maxBytes) {
-    throw new Error(`Decoded image would exceed the ${(maxBytes / 1024 / 1024).toFixed(0)} MiB pixel buffer limit.`);
-  }
-  return { pixels, byteLength };
-}
 
 function abortError() {
   if (typeof DOMException === 'function') return new DOMException('The decode was aborted.', 'AbortError');
@@ -52,7 +34,7 @@ function normalizeExtension(filename, type) {
   return mimeMap[String(type || '').toLowerCase()] || extension || '';
 }
 
-function canonicalize(result, warnings = [], signal, maxBytes = DEFAULT_MAX_BYTES) {
+function canonicalize(result, warnings = [], signal, maxBytes = DEFAULT_MAX_DECODE_BYTES) {
   if (!result || !Number.isSafeInteger(result.width) || !Number.isSafeInteger(result.height) || !(result.data instanceof Float32Array)) {
     throw new Error('Image decoder returned an invalid canonical image.');
   }
@@ -70,7 +52,6 @@ function canonicalize(result, warnings = [], signal, maxBytes = DEFAULT_MAX_BYTE
       const luminance = 0.2126 * result.data[i] + 0.7152 * result.data[i + 1] + 0.0722 * result.data[i + 2];
       if (Number.isFinite(luminance) && luminance > maxLuminance) maxLuminance = luminance;
     }
-    if (maxLuminance === 0) maxLuminance = 1;
   }
   return {
     ...result,
@@ -95,7 +76,7 @@ function getWorkerFallbackError(error) {
   return wrapped;
 }
 
-async function decodeStandardImage(blob, signal, maxBytes = DEFAULT_MAX_BYTES, holdWorkOnAbort = false) {
+async function decodeStandardImage(blob, signal, maxBytes = DEFAULT_MAX_DECODE_BYTES, holdWorkOnAbort = false) {
   throwIfAborted(signal);
   let bitmap;
   let image;
@@ -219,7 +200,7 @@ async function withResourceTimeout(promise, signal, dispose, { holdWorkOnAbort =
 }
 
 /** Decode a File/Blob on the current thread. This same entry point is imported by the worker. */
-export async function decodeImage(file, { signal, maxBytes = DEFAULT_MAX_BYTES, holdWorkOnAbort = false } = {}) {
+export async function decodeImage(file, { signal, maxBytes = DEFAULT_MAX_DECODE_BYTES, holdWorkOnAbort = false } = {}) {
   throwIfAborted(signal);
   if (!isBlob(file) && typeof file?.arrayBuffer !== 'function') throw new TypeError('decodeImage expects a File or Blob.');
   assertImageBufferBudget(1, 1, { maxBytes });
@@ -231,7 +212,7 @@ export async function decodeImage(file, { signal, maxBytes = DEFAULT_MAX_BYTES, 
 }
 
 /** Decode an ArrayBuffer in the current context; used by worker tasks and adapter tests. */
-export async function decodeImageBuffer(buffer, filename = '', { signal, type = '', blob = null, maxBytes = DEFAULT_MAX_BYTES, holdWorkOnAbort = false } = {}) {
+export async function decodeImageBuffer(buffer, filename = '', { signal, type = '', blob = null, maxBytes = DEFAULT_MAX_DECODE_BYTES, holdWorkOnAbort = false } = {}) {
   throwIfAborted(signal);
   assertImageBufferBudget(1, 1, { maxBytes });
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
@@ -244,13 +225,13 @@ export async function decodeImageBuffer(buffer, filename = '', { signal, type = 
       result = await decodeAVIF(bytes, blob || new Blob([bytes], { type: 'image/avif' }), { signal, maxBytes, holdWorkOnAbort });
     } else if (extension === 'exr') {
       const { decodeEXR } = await import('../decoders/exr.js');
-      result = decodeEXR(bytes, { signal });
+      result = decodeEXR(bytes, { signal, maxBytes });
     } else if (['jxr', 'wdp', 'hdp'].includes(extension)) {
       const { decodeJXR } = await import('../decoders/jxr.js');
-      result = await decodeJXR(bytes, { signal });
+      result = await decodeJXR(bytes, { signal, maxBytes });
     } else if (['hdr', 'rgbe'].includes(extension)) {
       const { decodeRGBE } = await import('../decoders/rgbe.js');
-      result = decodeRGBE(bytes, { signal });
+      result = decodeRGBE(bytes, { signal, maxBytes });
     } else if (String(type).startsWith('image/') || /.(png|jpe?g|webp|gif|bmp|tiff?)$/i.test(filename)) {
       result = await decodeStandardImage(blob || new Blob([bytes], { type: type || 'application/octet-stream' }), signal, maxBytes, holdWorkOnAbort);
     } else {

@@ -209,6 +209,103 @@ await check('Graphics context recovery restores the active texture', async () =>
 });
 
 renderer?.dispose?.();
+
+async function waitFor(predicate, message) {
+  const deadline = performance.now() + 10_000;
+  while (performance.now() < deadline) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  throw new Error(message);
+}
+
+function selectFiles(viewer, inputId, files) {
+  const input = viewer.document.getElementById(inputId);
+  const transfer = new viewer.DataTransfer();
+  files.forEach(file => transfer.items.add(file));
+  input.files = transfer.files;
+  input.dispatchEvent(new viewer.Event('change', { bubbles: true }));
+}
+
+const viewerFrame = document.createElement('iframe');
+viewerFrame.title = 'Lumina HDR workflow tests';
+viewerFrame.style.cssText = 'width: 100%; height: 640px; border: 0';
+viewerFrame.src = '/';
+document.body.appendChild(viewerFrame);
+const viewer = viewerFrame.contentWindow;
+const byId = id => viewer.document.getElementById(id);
+
+await check('The viewer uses the image luminance scale for metadata and histogram labels', async () => {
+  await waitFor(() => byId('meta-name')?.textContent.includes('Procedural_Test'), 'The viewer did not finish loading');
+  const response = await fetch('/tests/fixtures/pq-gray-768.avif');
+  ensure(response.ok, 'Unable to load PQ fixture');
+  const avif = new viewer.File([await response.blob()], 'histogram.avif', { type: 'image/avif' });
+  selectFiles(viewer, 'file-input', [avif]);
+  await waitFor(() => byId('meta-name').textContent === avif.name, 'The viewer did not open the PQ image');
+  ensure(byId('meta-peak-nits').textContent.includes('reference = 80 nits'), 'PQ import must preserve the 80-nit scale');
+
+  const canvas = byId('histogram-canvas');
+  const context = canvas.getContext('2d');
+  const fillText = context.fillText.bind(context);
+  const ticks = new Map();
+  context.fillText = (text, x, y) => {
+    ticks.set(text, x);
+    fillText(text, x, y);
+  };
+  byId('btn-histogram-expand').click();
+  await waitFor(() => ticks.has('scRGB (80 n)'), 'The histogram midpoint is missing the 80-nit label');
+  ensure(ticks.get('scRGB (80 n)') === canvas.width / 2, 'The reference label must be at the histogram midpoint');
+  ensure(!ticks.has('4000 n'), 'Ticks above the scRGB histogram range must be omitted');
+
+  await Promise.allSettled(byId('histogram-overlay').getAnimations().map(animation => animation.finished));
+  const rect = canvas.getBoundingClientRect();
+  const position = { clientX: rect.left + rect.width * 0.501, clientY: rect.top + 10 };
+  canvas.dispatchEvent(new viewer.PointerEvent('pointerenter', position));
+  canvas.dispatchEvent(new viewer.PointerEvent('pointermove', position));
+  await waitFor(() => byId('histogram-tooltip').querySelector('.tooltip-value')?.textContent === '80.0 nit', 'Tooltip and histogram midpoint disagree');
+
+  const black = new viewer.File([encodeRGBE(1, 1, new Float32Array([0, 0, 0, 1]))], 'black.hdr');
+  selectFiles(viewer, 'file-input', [black]);
+  await waitFor(() => byId('meta-name').textContent === black.name, 'The viewer did not open the black frame');
+  ensure(byId('meta-peak-nits').querySelector('strong').textContent === '0 nits', 'A black frame must report a zero luminance peak');
+});
+
+await check('Batch retains same-name files and unlocks rows after completion and cancellation', async () => {
+  await waitFor(() => byId('meta-name')?.textContent, 'The viewer did not finish loading');
+  byId('btn-tab-batch').click();
+  byId('btn-batch-start').click();
+  const toast = byId('toast');
+  ensure(toast.classList.contains('show') && toast.getClientRects().length > 0 && toast.textContent.includes('Queue is empty'),
+    'Batch notifications must be visible in the Batch panel');
+
+  const files = [[1, 0, 0, 1], [0, 1, 0, 1]].map(rgb =>
+    new viewer.File([encodeRGBE(1, 1, new Float32Array(rgb))], 'same.hdr')
+  );
+  selectFiles(viewer, 'batch-file-input', files);
+  const table = byId('batch-table-body');
+  ensure(table.rows.length === 2, 'Different files with the same name and size must both be queued');
+
+  const downloads = [];
+  viewer.document.addEventListener('click', event => {
+    if (!event.target.download) return;
+    event.preventDefault();
+    downloads.push(event.target.download);
+  }, true);
+  byId('btn-batch-start').click();
+  await waitFor(() => byId('batch-status-title').textContent === 'Processing Completed', 'Batch conversion did not finish');
+  ensure(downloads.length === 2 && new Set(downloads).size === 2, 'The files must produce two distinct downloads');
+  const remove = table.querySelector('.btn-remove-row');
+  ensure(remove && !remove.disabled, 'Rows must be removable after completion');
+  remove.click();
+  ensure(table.rows.length === 1, 'The remove button must remove its own row');
+
+  byId('btn-batch-start').click();
+  byId('btn-batch-cancel').click();
+  await waitFor(() => byId('batch-status-title').textContent === 'Processing Cancelled', 'Batch conversion did not cancel');
+  ensure(!table.querySelector('.btn-remove-row').disabled && downloads.length === 2, 'Cancellation must unlock rows and skip the pending download');
+});
+
+viewerFrame.remove();
 const failed=results.filter(result=>result.status==='FAIL').length;
 document.querySelector('#status').textContent=`Completed: ${results.length-failed} passed, ${failed} failed.`;
 document.documentElement.dataset.result=failed ? 'fail' : 'pass';

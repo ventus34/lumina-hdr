@@ -6,7 +6,7 @@ CPU-heavy EXR, JXR, RGBE, and PNG codec tasks run through the bounded module-wor
 
 Queued operations are removed when their signal aborts. A running worker is terminated to stop synchronous JavaScript or WASM work, then recreated for subsequent tasks. Native image decoders that require the DOM return a recoverable `REQUIRES_MAIN_THREAD` error and use the caller's fallback. Native fallback work receives the signal but cannot be forcibly interrupted if the browser codec ignores it. Call `processingClient.dispose()` when tearing down the app to reject pending work and terminate all worker slots.
 
-`process-and-encode` runs linear-light grading and PNG or RGBE encoding in one worker task. This avoids sending an intermediate full-frame buffer back to the main thread. The transfer budget accounts for queued inputs and returned outputs; decode reservations conservatively prevent simultaneous full-budget decodes, but the accounting does not model every transient codec allocation or images retained by the application after a task resolves. Decoder dimension checks independently cap canonical RGBA output.
+`process-and-encode` runs linear-light grading and PNG or RGBE encoding in one worker task. This avoids sending an intermediate full-frame buffer back to the main thread. The transfer budget covers queued inputs and returned outputs. Reservations prevent simultaneous full-budget decodes. Peak process memory also includes temporary codec allocations and images the application retains after decoding. EXR, JPEG XR, RGBE, and AVIF check the canonical RGBA budget from header dimensions before decoding pixels. JPEG XR reads the dimensions from the codestream used by the codec.
 
 The repository includes a Node benchmark over real JXR examples:
 

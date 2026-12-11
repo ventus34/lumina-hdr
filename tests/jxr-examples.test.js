@@ -22,6 +22,7 @@ test('real JXR examples switch between half/float codecs without reading stale h
     const image = await decodeImageBuffer(readFileSync(new URL(name, directory)), name, { type: 'application/octet-stream' });
     assert.equal(image.width, 3840, name);
     assert.equal(image.height, 2160, name);
+    assert.equal(image.luminanceUnit, 'scRGB-80-nit', name);
     assert.equal(image.alpha, 'opaque', name);
     assert.equal(image.sourceAlphaDecoded, false, name);
     for (let i = 3; i < image.data.length; i += 4) assert.equal(image.data[i], 1, name);

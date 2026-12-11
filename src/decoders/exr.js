@@ -1,7 +1,8 @@
 import parseExr from 'parse-exr';
+import { assertImageBufferBudget } from '../services/image-buffer-budget.js';
 
-const MAX_PIXELS = 33_554_432;
 const EXR_MAGIC = 0x01312f76;
+const MAX_FLOAT32 = 3.4028234663852886e38;
 
 function abortError() {
   if (typeof DOMException === 'function') return new DOMException('The decode was aborted.', 'AbortError');
@@ -12,17 +13,6 @@ function abortError() {
 
 function throwIfAborted(signal) {
   if (signal?.aborted) throw signal.reason?.name === 'AbortError' ? signal.reason : abortError();
-}
-
-function assertDimensions(width, height) {
-  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) {
-    throw new Error(`Invalid EXR data-window dimensions: ${width}×${height}`);
-  }
-  const pixels = width * height;
-  if (!Number.isSafeInteger(pixels) || pixels > MAX_PIXELS) {
-    throw new Error(`EXR exceeds the ${MAX_PIXELS.toLocaleString()} pixel decode limit.`);
-  }
-  return pixels;
 }
 
 function readCString(bytes, offset, end, label) {
@@ -63,7 +53,7 @@ function parseChannels(bytes, start, end) {
   return channels;
 }
 
-function preflightExr(buffer) {
+function preflightExr(buffer, maxBytes) {
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
   if (bytes.byteLength < 16) throw new Error('EXR file is too short.');
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -116,7 +106,7 @@ function preflightExr(buffer) {
 
   const width = header.dataWindow.xMax - header.dataWindow.xMin + 1;
   const height = header.dataWindow.yMax - header.dataWindow.yMin + 1;
-  const pixels = assertDimensions(width, height);
+  const { pixels } = assertImageBufferBudget(width, height, { maxBytes });
   const names = new Set(header.channels.map((channel) => channel.name));
   const hasRgb = ['R', 'G', 'B'].every((name) => names.has(name));
   const hasGray = names.has('Y');
@@ -212,10 +202,24 @@ function hasStandardRec709Chromaticities(chroma) {
   return Object.keys(REC709_CHROMATICITIES).every((key) => Math.abs(chroma[key] - REC709_CHROMATICITIES[key]) < 0.0001);
 }
 
+// parse-exr returns texture rows from bottom to top. Canonical images start at the top.
+function flipRows(data, rowLength, height, signal) {
+  if (height < 2) return;
+  const row = new Float32Array(rowLength);
+  for (let y = 0; y < Math.floor(height / 2); y++) {
+    throwIfAborted(signal);
+    const top = y * rowLength;
+    const bottom = (height - 1 - y) * rowLength;
+    row.set(data.subarray(top, top + rowLength));
+    data.copyWithin(top, bottom, bottom + rowLength);
+    data.set(row, bottom);
+  }
+}
+
 /** Decode OpenEXR into linear Rec.709 Float32 RGBA. */
-export function decodeEXR(buffer, { signal } = {}) {
+export function decodeEXR(buffer, { signal, maxBytes } = {}) {
   throwIfAborted(signal);
-  const preflight = preflightExr(buffer);
+  const preflight = preflightExr(buffer, maxBytes);
   let parsed;
   try {
     parsed = parseExr(preflight.bytes.buffer.slice(preflight.bytes.byteOffset, preflight.bytes.byteOffset + preflight.bytes.byteLength), 1015);
@@ -232,6 +236,8 @@ export function decodeEXR(buffer, { signal } = {}) {
     const chroma = preflight.header.chromaticities;
     const matrix = chroma && !hasStandardRec709Chromaticities(chroma) ? makeRec709Matrix(chroma) : null;
     const rgba = parsed.data;
+    flipRows(rgba, preflight.width * 4, preflight.height, signal);
+    let hasZeroAlphaEmission = false;
     for (let i = 0; i < preflight.pixels; i++) {
       if ((i & 0x3ffff) === 0) throwIfAborted(signal);
       const src = i * 4;
@@ -241,21 +247,23 @@ export function decodeEXR(buffer, { signal } = {}) {
       const alpha = preflight.hasAlpha ? parsed.data[src + 3] : 1;
       if (![r, g, b, alpha].every(Number.isFinite)) throw new Error(`EXR pixel ${i} contains NaN or Infinity.`);
       if (alpha < 0 || alpha > 1) throw new Error(`EXR pixel ${i} has alpha outside [0, 1].`);
-      if (matrix) {
-        const converted = multiplyVector(matrix, [r, g, b]);
-        if (!converted.every((channel) => Number.isFinite(channel) && Math.abs(channel) <= 3.402823466e38)) {
-          throw new Error(`EXR pixel ${i} overflows Float32 during color conversion.`);
-        }
-        rgba[src] = converted[0];
-        rgba[src + 1] = converted[1];
-        rgba[src + 2] = converted[2];
-      } else {
-        rgba[src] = r;
-        rgba[src + 1] = g;
-        rgba[src + 2] = b;
+      // EXR associates color with alpha. Zero-alpha RGB can represent additive light.
+      hasZeroAlphaEmission ||= alpha === 0 && (r !== 0 || g !== 0 || b !== 0);
+      const divisor = alpha > 0 ? alpha : 1;
+      const straight = [r / divisor, g / divisor, b / divisor];
+      const converted = matrix ? multiplyVector(matrix, straight) : straight;
+      if (!converted.every((channel) => Number.isFinite(channel) && Math.abs(channel) <= MAX_FLOAT32)) {
+        throw new Error(`EXR pixel ${i} overflows Float32 during color or alpha conversion.`);
       }
-      if (!preflight.hasAlpha) rgba[src + 3] = 1;
+      rgba[src] = converted[0];
+      rgba[src + 1] = converted[1];
+      rgba[src + 2] = converted[2];
+      rgba[src + 3] = alpha;
     }
+    const warnings = !chroma
+      ? ['EXR has no chromaticities attribute. Using linear Rec.709 primaries.']
+      : matrix ? ['EXR chromaticities were converted to linear Rec.709.'] : [];
+    if (hasZeroAlphaEmission) warnings.push('Use Flatten to include EXR color at zero alpha when compositing onto a background.');
     return {
       width: preflight.width,
       height: preflight.height,
@@ -265,21 +273,21 @@ export function decodeEXR(buffer, { signal } = {}) {
       decodedHDR: true,
       isHDR: true,
       alpha: preflight.hasAlpha ? 'straight' : 'opaque',
+      hasZeroAlphaEmission,
       luminanceUnit: 'relative',
-      warnings: !chroma
-        ? ['EXR has no chromaticities attribute; assuming linear Rec.709 primaries.']
-        : matrix ? ['EXR chromaticities were converted to linear Rec.709.'] : [],
+      warnings,
     };
   }
 
   if (parsed.format !== 1028 || !(parsed.data instanceof Float32Array) || parsed.data.length !== preflight.pixels) {
     throw new Error('EXR decoder did not return the expected grayscale channel buffer.');
   }
+  flipRows(parsed.data, preflight.width, preflight.height, signal);
   const rgba = new Float32Array(preflight.pixels * 4);
   for (let i = 0; i < preflight.pixels; i++) {
     if ((i & 0x3ffff) === 0) throwIfAborted(signal);
     const value = parsed.data[i];
-    if (!Number.isFinite(value) || Math.abs(value) > 3.402823466e38) throw new Error(`EXR pixel ${i} contains NaN or Infinity or a value outside Float32.`);
+    if (!Number.isFinite(value)) throw new Error(`EXR pixel ${i} contains NaN or Infinity.`);
     const offset = i * 4;
     rgba[offset] = value;
     rgba[offset + 1] = value;
@@ -296,6 +304,6 @@ export function decodeEXR(buffer, { signal } = {}) {
     isHDR: true,
     alpha: 'opaque',
     luminanceUnit: 'relative',
-    warnings: !preflight.header.chromaticities ? ['EXR has no chromaticities attribute; assuming linear Rec.709 primaries.'] : [],
+    warnings: !preflight.header.chromaticities ? ['EXR has no chromaticities attribute. Using linear Rec.709 primaries.'] : [],
   };
 }

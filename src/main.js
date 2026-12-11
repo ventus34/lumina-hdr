@@ -61,6 +61,7 @@ let currentImage = {
 };
 
 // Histogram Options and Cache State
+const HISTOGRAM_LOG2_RANGE = 5;
 const histogramState = {
   expanded: false,
   channel: 'all', // 'all', 'lum', 'r', 'g', 'b'
@@ -305,25 +306,28 @@ function updateToneMapWhite() {
 }
 
 function calculateMaxLuminance(data) {
-  if (!data) return 1.0;
+  if (!data) return 0;
   let maxLum = 0.0;
   const len = data.length;
   for (let i = 0; i < len; i += 4) {
     const r = data[i];
     const g = data[i + 1];
     const b = data[i + 2];
-    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    if (isNaN(lum) || !isFinite(lum)) continue;
-    if (lum > maxLum) {
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if (Number.isFinite(lum) && lum > maxLum) {
       maxLum = lum;
     }
   }
-  return maxLum > 0.0 ? maxLum : 1.0;
+  return maxLum;
+}
+
+function currentImageReferenceNits() {
+  return getReferenceNits({ sdrWhite: renderOptions.sdrWhite, luminanceUnit: currentImage.luminanceUnit });
 }
 
 function updateMetadataDisplay() {
   if (!currentImage.data) return;
-  const referenceWhite = currentImage.luminanceUnit === 'scRGB-80-nit' ? 80.0 : renderOptions.sdrWhite;
+  const referenceWhite = currentImageReferenceNits();
   const peakNits = currentImage.maxLuminance * referenceWhite;
   const sourceScale = currentImage.luminanceUnit === 'scRGB-80-nit' ? 'scRGB 1.0 = 80 nits' : 'relative linear RGB';
   
@@ -850,22 +854,21 @@ function updateBatchUI() {
 
 function addFilesToBatch(files) {
   const supportedExtensions = ['jxr', 'wdp', 'exr', 'hdr', 'avif', 'png', 'jpg', 'jpeg', 'webp'];
+  const queuedFiles = new Set(batchQueue.map((item) => item.file));
   let addedCount = 0;
 
-  files.forEach(file => {
+  for (const file of files) {
     const ext = file.name.split('.').pop().toLowerCase();
-    if (supportedExtensions.includes(ext)) {
-      if (!batchQueue.some(item => item.file.name === file.name && item.file.size === file.size)) {
-        batchQueue.push({
-          id: Math.random().toString(36).substr(2, 9),
-          file: file,
-          status: 'pending',
-          errorMsg: ''
-        });
-        addedCount++;
-      }
-    }
-  });
+    if (!supportedExtensions.includes(ext) || queuedFiles.has(file)) continue;
+    queuedFiles.add(file);
+    batchQueue.push({
+      id: Math.random().toString(36).substr(2, 9),
+      file,
+      status: 'pending',
+      errorMsg: ''
+    });
+    addedCount++;
+  }
 
   if (addedCount > 0) {
     updateBatchUI();
@@ -873,6 +876,17 @@ function addFilesToBatch(files) {
   } else {
     showToast('No new supported image files were added.', 'warning');
   }
+}
+
+function reserveBatchDownloadName(stem, extension, usedNames) {
+  let name = `${stem}.${extension}`;
+  let copy = 2;
+  while (usedNames.has(name.toLowerCase())) {
+    name = `${stem} (${copy}).${extension}`;
+    copy++;
+  }
+  usedNames.add(name.toLowerCase());
+  return name;
 }
 
 async function processBatch() {
@@ -893,6 +907,8 @@ async function processBatch() {
     alphaMode: document.getElementById('batch-select-export-alpha-mode')?.value || 'preserve',
     pixelMode: document.getElementById('batch-select-export-pixel-mode')?.value || 'processed'
   };
+  const extension = snapshot.format === 'jpeg' ? 'jpg' : snapshot.format === 'hdr' ? 'hdr' : snapshot.format === 'webp' ? 'webp' : 'png';
+  const usedNames = new Set();
   const controller = new AbortController();
   activeBatchController = controller;
 
@@ -925,8 +941,6 @@ async function processBatch() {
         const decoded = await processingClient.decodeImage(item.file, { signal: controller.signal });
         if (!decoded?.data) throw new Error('Failed to decode image data.');
         const image = { ...decoded, name: item.file.name };
-        const baseName = item.file.name.replace(/\.[^/.]+$/, '');
-        const outFilename = `${baseName}${snapshot.suffix}`;
         const blob = await exportImageBlob(image, snapshot.options, {
           format: snapshot.format,
           quality: snapshot.quality,
@@ -936,8 +950,8 @@ async function processBatch() {
         });
         if (!blob) throw new Error('The encoder returned an empty file.');
         if (controller.signal.aborted) throw new DOMException('The batch conversion was cancelled.', 'AbortError');
-        const extension = snapshot.format === 'jpeg' ? 'jpg' : snapshot.format === 'hdr' ? 'hdr' : snapshot.format === 'webp' ? 'webp' : 'png';
-        downloadBlob(blob, `${outFilename}.${extension}`);
+        const baseName = item.file.name.replace(/\.[^/.]+$/, '');
+        downloadBlob(blob, reserveBatchDownloadName(`${baseName}${snapshot.suffix}`, extension, usedNames));
 
         item.status = 'success';
       } catch (err) {
@@ -976,6 +990,7 @@ async function processBatch() {
     } catch (err) {
       console.error('Could not unlock batch controls:', err);
     }
+    updateBatchUI();
   }
 
   const completedCount = snapshot.items.filter(item => item.status === 'success' || item.status === 'error' || item.status === 'cancelled').length;
@@ -1123,6 +1138,7 @@ function setupBatchEventListeners() {
 
   el.batchFileInput.addEventListener('change', (e) => {
     const files = Array.from(e.target.files || []);
+    e.target.value = '';
     if (files.length > 0) {
       addFilesToBatch(files);
     }
@@ -1130,6 +1146,7 @@ function setupBatchEventListeners() {
 
   el.batchFolderInput.addEventListener('change', (e) => {
     const files = Array.from(e.target.files || []);
+    e.target.value = '';
     if (files.length > 0) {
       addFilesToBatch(files);
     }
@@ -1161,15 +1178,13 @@ function setupBatchEventListeners() {
       }
 
       if (entries.length > 0) {
-        const scanLoading = showLoading('Reading folder contents...');
+        showToast('Reading folder contents...', 'info');
         try {
           const files = await getAllFilesFromEntries(entries);
           addFilesToBatch(files);
         } catch (err) {
           console.error(err);
           showToast('Failed to read folder contents.', 'error');
-        } finally {
-          hideLoading(scanLoading);
         }
         return;
       }
@@ -1844,6 +1859,11 @@ function setupEventListeners() {
     }
     requestRender();
   });
+  el.histogramOverlay.addEventListener('transitionend', (e) => {
+    if (e.target === el.histogramOverlay && (e.propertyName === 'width' || e.propertyName === 'height')) {
+      requestHistogramDraw();
+    }
+  });
 
   el.histogramOverlay.querySelectorAll('[data-channel]').forEach(pill => {
     pill.addEventListener('click', () => {
@@ -2092,7 +2112,7 @@ function flushVisualFrame() {
 
   if (shouldRender) renderViewport();
   if (shouldDrawHistogram) drawHistogram();
-  if (shouldUpdateTooltip) updateHistogramTooltip();
+  if (shouldUpdateTooltip || (shouldDrawHistogram && histogramState.hoverX !== null)) updateHistogramTooltip();
 
   if (el.canvasContainer) {
     el.canvasContainer.dispatchEvent(new CustomEvent('lumina:viewport-state', {
@@ -2757,7 +2777,7 @@ function updatePixelHUD(mouseData) {
   let nits;
   let finalColor = [r, g, b].map(value => linearToSrgb(Math.min(1.0, Math.max(0.0, value))));
   const processingOptions = pixelProcessingOptions();
-  const nitsPerUnit = getReferenceNits({ ...renderOptions, luminanceUnit: currentImage.luminanceUnit });
+  const nitsPerUnit = currentImageReferenceNits();
 
   if (isSdrSide === true) {
     const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -2826,7 +2846,7 @@ function drawHistogram() {
         return Math.floor(val * (numBins / 2 - 1));
       } else {
         const logVal = Math.log2(val);
-        const normLog = Math.min(1.0, logVal / 5.0); // max 32.0 (2^5 = 32)
+        const normLog = Math.min(1.0, logVal / HISTOGRAM_LOG2_RANGE);
         return Math.floor(numBins / 2 + normLog * (numBins / 2 - 1));
       }
     };
@@ -2880,7 +2900,7 @@ function drawHistogram() {
   const scaleHeight = (val) => {
     if (val === 0) return 0;
     if (histogramState.scale === 'log') {
-      const factor = Math.log10(val) / Math.log10(maxBinVal);
+      const factor = Math.log1p(val) / Math.log1p(maxBinVal);
       return Math.max(0, factor * (drawHeight - 10));
     } else {
       const factor = val / maxBinVal;
@@ -2925,7 +2945,7 @@ function drawHistogram() {
     drawPath(histLum, 'rgba(241, 245, 249, 0.95)', 'rgba(241, 245, 249, 0.08)');
   }
 
-  // Draw central dashed line divider representing SDR White boundary (1.0)
+  // The histogram midpoint is the image's linear value of 1.0.
   ctx.beginPath();
   ctx.setLineDash([4, 4]);
   ctx.moveTo(width / 2, 0);
@@ -2934,6 +2954,8 @@ function drawHistogram() {
   ctx.stroke();
   ctx.setLineDash([]); // clear dash
 
+  const referenceNits = currentImageReferenceNits();
+  const maxNits = referenceNits * (2 ** HISTOGRAM_LOG2_RANGE);
   if (histogramState.expanded) {
     // Horizontal axis line
     ctx.beginPath();
@@ -2943,51 +2965,48 @@ function drawHistogram() {
     ctx.stroke();
 
     const getXForNits = (nitVal) => {
-      const pixelVal = nitVal / renderOptions.sdrWhite;
-      if (pixelVal <= 0) return 0;
-      if (pixelVal <= 1.0) {
-        return pixelVal * (width / 2);
-      } else {
-        const logVal = Math.log2(pixelVal);
-        const normLog = Math.min(1.0, logVal / 5.0); // max 32.0 (2^5 = 32)
-        return width / 2 + normLog * (width / 2);
-      }
+      const pixelVal = nitVal / referenceNits;
+      const distance = pixelVal <= 1 ? pixelVal : 1 + Math.log2(pixelVal) / HISTOGRAM_LOG2_RANGE;
+      return distance * (width / 2);
     };
 
-    // Major round nit labels
-    const ticks = [
+    const referenceLabel = currentImage.luminanceUnit === 'scRGB-80-nit' ? 'scRGB' : 'SDR Ref';
+    const midpointLabel = `${referenceLabel} (${Math.round(referenceNits)} n)`;
+    const ticks = new Map([
       [0, '0'],
       [100, '100 n'],
-      [renderOptions.sdrWhite, `SDR Ref (${Math.round(renderOptions.sdrWhite)} n)`],
       [500, '500 n'],
       [1000, '1000 n'],
       [2000, '2000 n'],
       [4000, '4000 n']
-    ];
+    ]);
+    ticks.set(referenceNits, midpointLabel);
 
     ctx.font = '500 8px Outfit';
     ctx.fillStyle = 'rgba(255, 255, 255, 0.4)';
     ctx.textAlign = 'center';
 
-    ticks.forEach(([nitVal, label]) => {
+    const midpointLabelWidth = ctx.measureText(midpointLabel).width;
+    ticks.forEach((label, nitVal) => {
+      if (nitVal > maxNits) return;
       const x = getXForNits(nitVal);
-      if (x >= 0 && x <= width) {
-        ctx.beginPath();
-        ctx.moveTo(x, drawHeight);
-        ctx.lineTo(x, drawHeight + 4);
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
-        ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x, drawHeight);
+      ctx.lineTo(x, drawHeight + 4);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+      ctx.stroke();
 
-        if (nitVal === 0) {
-          ctx.textAlign = 'left';
-          ctx.fillText(label, x + 2, drawHeight + 11);
-        } else if (x > width - 20) {
-          ctx.textAlign = 'right';
-          ctx.fillText(label, x - 2, drawHeight + 11);
-        } else {
-          ctx.textAlign = 'center';
-          ctx.fillText(label, x, drawHeight + 11);
-        }
+      const labelGap = (midpointLabelWidth + ctx.measureText(label).width) / 2 + 4;
+      if (nitVal !== referenceNits && Math.abs(x - width / 2) < labelGap) return;
+      if (nitVal === 0) {
+        ctx.textAlign = 'left';
+        ctx.fillText(label, x + 2, drawHeight + 11);
+      } else if (x > width - 20) {
+        ctx.textAlign = 'right';
+        ctx.fillText(label, x - 2, drawHeight + 11);
+      } else {
+        ctx.textAlign = 'center';
+        ctx.fillText(label, x, drawHeight + 11);
       }
     });
   } else {
@@ -2995,7 +3014,7 @@ function drawHistogram() {
     ctx.font = '700 8px Outfit';
     ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
     ctx.fillText('SDR', 6, 12);
-    ctx.fillText(`HDR (max ${Math.round(32 * renderOptions.sdrWhite)} nit)`, width / 2 + 8, 12);
+    ctx.fillText(`HDR (max ${Math.round(maxNits)} nit)`, width / 2 + 8, 12);
   }
 
   // Draw Vertical Hairline and Intersection Circles on hover
@@ -3049,7 +3068,7 @@ function mapBinToLuminance(binIdx, numBins) {
     return binIdx / (halfBins - 1);
   } else {
     const normLog = (binIdx - halfBins) / (halfBins - 1);
-    return Math.pow(2.0, normLog * 5.0);
+    return Math.pow(2.0, normLog * HISTOGRAM_LOG2_RANGE);
   }
 }
 
@@ -3061,12 +3080,16 @@ function updateHistogramTooltip() {
   }
 
   const rect = el.histogramCanvas.getBoundingClientRect();
+  if (!rect.width) {
+    el.histogramTooltip.style.display = 'none';
+    return;
+  }
   const ratio = Math.max(0.0, Math.min(1.0, histogramState.hoverX / rect.width));
   const numBins = cachedHistogram.numBins;
   const binIdx = Math.max(0, Math.min(numBins - 1, Math.floor(ratio * numBins)));
 
   const lum = mapBinToLuminance(binIdx, numBins);
-  const nitVal = lum * getReferenceNits({ ...renderOptions, luminanceUnit: currentImage.luminanceUnit });
+  const nitVal = lum * currentImageReferenceNits();
   const totalSamples = cachedHistogram.totalSamples;
 
   const pctLum = ((cachedHistogram.histLum[binIdx] / totalSamples) * 100).toFixed(2);

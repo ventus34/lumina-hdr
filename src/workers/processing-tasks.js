@@ -94,14 +94,7 @@ export async function runProcessingTask(task, payload = {}) {
         throw makeRecoverableError('AVIF native decoding requires a main-thread image decoder.');
       }
       const { decodeImageBuffer } = await import('../services/decode-image.js');
-      try {
-        return await decodeImageBuffer(payload.buffer, payload.name, { type: payload.type });
-      } catch (error) {
-        if (typeof document === 'undefined' && /document|Image|canvas|createImageBitmap/i.test(error?.message || '')) {
-          throw makeRecoverableError('This image format requires a main-thread image decoder.');
-        }
-        throw error;
-      }
+      return decodeImageBuffer(payload.buffer, payload.name, { type: payload.type });
     }
     case 'decode-rgbe':
       return decodeRGBE(payload.buffer);

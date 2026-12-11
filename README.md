@@ -37,7 +37,9 @@ Lumina HDR is a feature-rich, client-side web application designed for viewing, 
 * **Radiance HDR (`.hdr`):** Exports RGBE pixels with three mantissa bytes and a shared exponent; choose original pixels or processed output explicitly.
 * **JPEG & WebP:** Supports standard 8-bit SDR compressed exports with configurable quality.
 
-The current JPEG XR backend does not decode the source alpha channel. JXR images are loaded as opaque with an explicit warning; RGB values are preserved. Premultiplied JXR that requires unavailable alpha is rejected. PNG and EXR transparency handling is unchanged.
+Floating-point JPEG XR is interpreted as scRGB, where 1.0 corresponds to 80 nits. The decoder warns when a file contains an embedded ICC profile or an alpha channel that the current backend cannot decode. JXR images load as opaque with their RGB values preserved. Premultiplied JXR that requires unavailable alpha is rejected.
+
+OpenEXR import converts premultiplied colors to straight alpha. Use the **Flatten** transparency option to include additive EXR color at zero alpha when compositing onto a background.
 
 ---
 

@@ -1,6 +1,6 @@
 import jpegxr from 'jpegxr';
+import { assertImageBufferBudget } from '../services/image-buffer-budget.js';
 
-const MAX_PIXELS = 33_554_432;
 let codecPromise = null;
 
 function getCodec() {
@@ -41,15 +41,44 @@ function decodeHalf(value) {
   return sign * 2 ** (exponent - 15) * (1 + fraction / 1024);
 }
 
-function assertDimensions(width, height) {
-  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) {
-    throw new Error(`Invalid JPEG XR dimensions: ${width}×${height}`);
+function preflightJxr(bytes, maxBytes) {
+  if (bytes.byteLength < 16) throw new Error('JPEG XR file is too short.');
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint16(0, true) !== 0x4949 || view.getUint8(2) !== 0xbc || view.getUint8(3) > 1) {
+    throw new Error('Invalid JPEG XR container header.');
   }
-  const pixels = width * height;
-  if (!Number.isSafeInteger(pixels) || pixels > MAX_PIXELS) {
-    throw new Error(`JPEG XR exceeds the ${MAX_PIXELS.toLocaleString()} pixel decode limit.`);
+
+  const ifdOffset = view.getUint32(4, true);
+  if (ifdOffset < 8 || ifdOffset + 2 > view.byteLength) throw new Error('Invalid JPEG XR directory offset.');
+  const entriesStart = ifdOffset + 2;
+  const entriesEnd = entriesStart + view.getUint16(ifdOffset, true) * 12;
+  if (entriesEnd > view.byteLength) throw new Error('Truncated JPEG XR directory.');
+
+  let imageOffset = 0;
+  let hasEmbeddedProfile = false;
+  for (let entry = entriesStart; entry < entriesEnd; entry += 12) {
+    const tag = view.getUint16(entry, true);
+    if (tag === 0xbcc0) { // IMAGE_OFFSET
+      if (view.getUint16(entry + 2, true) !== 4 || view.getUint32(entry + 4, true) !== 1) {
+        throw new Error('Invalid JPEG XR image offset entry.');
+      }
+      imageOffset = view.getUint32(entry + 8, true);
+    } else if (tag === 0x8773) { // ICC profile
+      hasEmbeddedProfile ||= view.getUint32(entry + 4, true) > 0;
+    }
   }
-  return pixels;
+
+  // jxrlib sizes the decode from the WMPHOTO codestream, even when the directory declares dimensions.
+  if (imageOffset < 8 || imageOffset + 16 > view.byteLength ||
+      view.getUint32(imageOffset) !== 0x574d5048 || view.getUint32(imageOffset + 4) !== 0x4f544f00) {
+    throw new Error('Invalid or truncated JPEG XR codestream header.');
+  }
+  const shortHeader = Boolean(view.getUint8(imageOffset + 10) & 0x80);
+  if (!shortHeader && imageOffset + 20 > view.byteLength) throw new Error('Truncated JPEG XR codestream dimensions.');
+  const width = (shortHeader ? view.getUint16(imageOffset + 12) : view.getUint32(imageOffset + 12)) + 1;
+  const height = (shortHeader ? view.getUint16(imageOffset + 14) : view.getUint32(imageOffset + 16)) + 1;
+  assertImageBufferBudget(width, height, { maxBytes });
+  return hasEmbeddedProfile;
 }
 
 function isGrayFormat(colorFormat) {
@@ -57,26 +86,26 @@ function isGrayFormat(colorFormat) {
 }
 
 /** Decode JPEG XR to linear-light Rec.709 Float32 RGBA. */
-export async function decodeJXR(buffer, { signal } = {}) {
-  throwIfAborted(signal);
-  const codec = await getCodec();
+export async function decodeJXR(buffer, { signal, maxBytes } = {}) {
   throwIfAborted(signal);
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
-  if (bytes.byteLength < 16) throw new Error('JPEG XR file is too short.');
+  const hasEmbeddedProfile = preflightJxr(bytes, maxBytes);
+  const codec = await getCodec();
+  throwIfAborted(signal);
   const image = codec.decode(bytes);
   // jpegxr 0.3.0 calls Copy with the default uAlphaMode=0. The pixel format
   // still advertises RGBA, but the alpha slots are unwritten WASM heap bytes.
   // Never interpret those bytes as decoded alpha (they change on codec reuse).
-  return decodeJXRImage(image, { signal, alphaDecoded: false });
+  return decodeJXRImage(image, { signal, maxBytes, hasEmbeddedProfile, alphaDecoded: false });
 }
 
 /** Convert a jpegxr library result after validating its declared layout. */
-export function decodeJXRImage(image, { signal, alphaDecoded = true } = {}) {
+export function decodeJXRImage(image, { signal, maxBytes, hasEmbeddedProfile = false, alphaDecoded = true } = {}) {
   throwIfAborted(signal);
   if (!image || !image.pixelInfo || !(image.bytes instanceof Uint8Array)) throw new Error('JPEG XR decoder returned an invalid image.');
 
   const { width, height, pixelInfo } = image;
-  const pixels = assertDimensions(width, height);
+  const { pixels } = assertImageBufferBudget(width, height, { maxBytes });
   const { channels, hasAlpha, bitDepth, bgr } = pixelInfo;
   const colorFormat = String(pixelInfo.colorFormat || '').toUpperCase();
   const premultiplied = Boolean(pixelInfo.premultipliedAlpha ?? pixelInfo.premultipledAlpha);
@@ -154,9 +183,12 @@ export function decodeJXRImage(image, { signal, alphaDecoded = true } = {}) {
   }
 
   const sourceHDR = depthInfo.float;
-  const sourceColorAssumption = depthInfo.float
-    ? 'The JPEG XR decoder does not expose embedded profile metadata; floating-point samples are assumed to be linear Rec.709 with relative luminance.'
-    : 'The JPEG XR decoder does not expose embedded profile metadata; integer samples are assumed to use sRGB transfer and Rec.709 primaries.';
+  const sourceColorAssumption = sourceHDR
+    ? 'JPEG XR floating-point samples are interpreted as scRGB (1.0 = 80 nits).'
+    : 'JPEG XR integer samples are interpreted with sRGB transfer and Rec.709 primaries.';
+  const warnings = [];
+  if (hasEmbeddedProfile) warnings.push(`Embedded JPEG XR ICC profiles are unsupported. ${sourceColorAssumption}`);
+  if (hasAlpha && !alphaDecoded) warnings.push('This JPEG XR backend does not decode the alpha channel. The image is loaded as opaque with its RGB values preserved.');
   return {
     width,
     height,
@@ -167,10 +199,8 @@ export function decodeJXRImage(image, { signal, alphaDecoded = true } = {}) {
     isHDR: sourceHDR,
     alpha: readAlpha ? 'straight' : 'opaque',
     sourceAlphaDecoded: !hasAlpha || alphaDecoded,
-    luminanceUnit: 'relative',
+    luminanceUnit: sourceHDR ? 'scRGB-80-nit' : 'relative',
     sourceColorAssumption,
-    warnings: [sourceColorAssumption, ...(hasAlpha && !alphaDecoded
-      ? ['This JPEG XR backend does not decode the alpha channel; the image is loaded as opaque. RGB values are preserved.']
-      : [])],
+    warnings,
   };
 }

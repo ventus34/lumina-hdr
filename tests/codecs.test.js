@@ -6,6 +6,8 @@ import { decodeAVIFHighBitImage, parseAvifColorInfo } from '../src/decoders/avif
 import { decodeJXRImage } from '../src/decoders/jxr.js';
 import { decodeEXR } from '../src/decoders/exr.js';
 import { decodeImageBuffer } from '../src/services/decode-image.js';
+import { exportImageBlob } from '../src/services/export-image.js';
+import { ProcessingClient } from '../src/services/processing-client.js';
 
 const REC709 = 'PRIMARIES=0.64 0.33 0.30 0.60 0.15 0.06 0.3127 0.329';
 
@@ -41,7 +43,12 @@ function attr(name, type, payload) {
   return Buffer.concat([nameBytes, typeBytes, size, payload]);
 }
 
-function makeExr(channels, sampleValues, { chromaticities = null } = {}) {
+function makeExr(channels, sampleValues, { width = 1, chromaticities = null } = {}) {
+  const samplesPerRow = width * channels.length;
+  const height = sampleValues.length / samplesPerRow;
+  const window = Buffer.alloc(16);
+  window.writeInt32LE(width - 1, 8);
+  window.writeInt32LE(height - 1, 12);
   const channelItems = [];
   for (const { name } of channels) {
     const n = Buffer.from(`${name}\0`, 'ascii');
@@ -57,8 +64,8 @@ function makeExr(channels, sampleValues, { chromaticities = null } = {}) {
   const attrs = [
     attr('channels', 'chlist', channelList),
     attr('compression', 'compression', Buffer.from([0])),
-    attr('dataWindow', 'box2i', Buffer.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
-    attr('displayWindow', 'box2i', Buffer.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
+    attr('dataWindow', 'box2i', window),
+    attr('displayWindow', 'box2i', window),
     attr('lineOrder', 'lineOrder', Buffer.from([0])),
     attr('pixelAspectRatio', 'float', Buffer.from([0, 0, 128, 63])),
     attr('screenWindowCenter', 'v2f', Buffer.from([0, 0, 0, 0, 0, 0, 0, 0])),
@@ -75,14 +82,19 @@ function makeExr(channels, sampleValues, { chromaticities = null } = {}) {
   prefix.writeUInt32LE(0x01312f76, 0);
   prefix.writeUInt32LE(2, 4);
   const header = Buffer.concat([prefix, ...attrs, Buffer.from([0])]);
-  const chunkOffset = header.length + 8;
-  const offsetTable = Buffer.alloc(8);
-  offsetTable.writeBigUInt64LE(BigInt(chunkOffset));
-  const chunk = Buffer.alloc(8 + sampleValues.length * 4);
-  chunk.writeInt32LE(0, 0);
-  chunk.writeUInt32LE(sampleValues.length * 4, 4);
-  sampleValues.forEach((value, i) => chunk.writeFloatLE(value, 8 + i * 4));
-  return Buffer.concat([header, offsetTable, chunk]);
+  const offsetTable = Buffer.alloc(height * 8);
+  const chunks = [];
+  let chunkOffset = header.length + offsetTable.length;
+  for (let y = 0; y < height; y++) {
+    offsetTable.writeBigUInt64LE(BigInt(chunkOffset), y * 8);
+    const chunk = Buffer.alloc(8 + samplesPerRow * 4);
+    chunk.writeInt32LE(y, 0);
+    chunk.writeUInt32LE(samplesPerRow * 4, 4);
+    for (let i = 0; i < samplesPerRow; i++) chunk.writeFloatLE(sampleValues[y * samplesPerRow + i], 8 + i * 4);
+    chunks.push(chunk);
+    chunkOffset += chunk.length;
+  }
+  return Buffer.concat([header, offsetTable, ...chunks]);
 }
 
 test('AVIF nclx parser reads the primary item CICP metadata', () => {
@@ -195,6 +207,26 @@ test('RGBE encoder declares Rec.709 and round-trips linear samples', () => {
   assert.ok(Math.abs(image.data[2]) < 0.01);
 });
 
+test('RGBE reverses the cumulative exposure and channel corrections in the header', () => {
+  const header = radianceHeader('-Y 1 +X 1', 'EXPOSURE=2\nEXPOSURE=2\nCOLORCORR=2 1 0.5\nCOLORCORR=0.5 0.5 2\n');
+  const image = decodeRGBE(Buffer.concat([header, Buffer.from([128, 128, 128, 129])]));
+  const expected = [0.25, 0.5, 0.25, 1];
+  assert.ok(expected.every((value, i) => Math.abs(image.data[i] - value) < 1e-6));
+});
+
+test('RGBE legacy RLE reads each successive count byte and resets at a literal', () => {
+  const pixels = Buffer.from([
+    128, 0, 0, 129, 1, 1, 1, 3, 1, 1, 1, 1,
+    0, 128, 0, 129, 1, 1, 1, 0, 1, 1, 1, 1, 0, 0, 128, 129, 1, 1, 1, 2,
+  ]);
+  const image = decodeRGBE(Buffer.concat([radianceHeader('-Y 2 +X 260'), pixels]));
+  assert.equal(image.data.length, 2 * 260 * 4);
+  assert.ok(image.data[(260 - 1) * 4] > 0.99);
+  assert.ok(image.data[(260 + 256) * 4 + 1] > 0.99);
+  assert.ok(image.data[(260 + 257) * 4 + 2] > 0.99);
+  assert.ok(image.data[(520 - 1) * 4 + 2] > 0.99);
+});
+
 test('EXR validates channel layouts and converts supported grayscale/RGB payloads', () => {
   const gray = decodeEXR(makeExr([{ name: 'Y', value: 0 }], [0.25]));
   assert.deepEqual([...gray.data], [0.25, 0.25, 0.25, 1]);
@@ -205,6 +237,27 @@ test('EXR validates channel layouts and converts supported grayscale/RGB payload
   assert.deepEqual([...rgb.data], [1, 0.25, 0.5, 1]);
   assert.throws(() => decodeEXR(new Uint8Array([0, 1, 2, 3])), /too short|magic/);
   assert.throws(() => decodeEXR(makeExr([{ name: 'Y' }], [Number.NaN])), /NaN or Infinity/);
+});
+
+test('EXR normalizes row order and alpha through HDR export', async () => {
+  const channels = ['A', 'B', 'G', 'R'].map(name => ({ name }));
+  const bytes = makeExr(channels, [
+    0.5, 1, 0, 1, 0, 0, 0.5, 0,
+    0, 1, 0.25, 0, 0, 1, 0, 0,
+  ], { width: 2 });
+  const image = await decodeImageBuffer(bytes, 'rows.exr');
+  assert.equal(image.alpha, 'straight');
+  assert.deepEqual([...image.data], [1, 0, 0, 0.5, 0, 0, 1, 1, 0, 0, 0.25, 0, 0, 1, 0, 1]);
+
+  const blob = await exportImageBlob(image, {}, {
+    format: 'hdr', pixelMode: 'original', alphaMode: 'flatten', backgroundColor: '#000000'
+  });
+  const exported = decodeRGBE(await blob.arrayBuffer());
+  const expected = [0.5, 0, 0, 1, 0, 0, 1, 1, 0, 0, 0.25, 1, 0, 1, 0, 1];
+  assert.ok(expected.every((value, i) => Math.abs(exported.data[i] - value) < 1e-6));
+
+  const gray = decodeEXR(makeExr([{ name: 'Y' }], [0.25, 0.5]));
+  assert.deepEqual([...gray.data], [0.25, 0.25, 0.25, 1, 0.5, 0.5, 0.5, 1]);
 });
 
 test('JXR grayscale maps one channel safely; unknown layouts and non-finite samples fail', () => {
@@ -244,6 +297,47 @@ test('decodeImageBuffer reports worker-computed Rec.709 max luminance', async ()
   assert.ok(Math.abs(decoded.maxLuminance - 1) < 0.01);
 });
 
+test('decodeImageBuffer reports zero peak luminance for a black frame', async () => {
+  const black = encodeRGBE(1, 1, new Float32Array([0, 0, 0, 1]));
+  const decoded = await decodeImageBuffer(black, 'black.hdr');
+  assert.equal(decoded.maxLuminance, 0);
+});
+
+test('native fallback rejects over-budget HDR frames before decoding pixels', async () => {
+  const client = new ProcessingClient({
+    nativeFallbackMaxBytes: 16,
+    workerFactory: () => { throw new Error('Workers unavailable in this test.'); }
+  });
+  // Only headers are needed to reject these two-pixel images before opening the codec.
+  const exrHeader = makeExr([{ name: 'Y' }], [0, 0], { width: 2 }).subarray(0, -4);
+  const imageOffset = 24;
+  const jxrHeader = Buffer.alloc(imageOffset + 20);
+  jxrHeader.set([0x49, 0x49, 0xbc, 0x01, 8, 0, 0, 0, 1, 0], 0);
+  jxrHeader.writeUInt16LE(0xbcc0, 10);
+  jxrHeader.writeUInt16LE(4, 12);
+  jxrHeader.writeUInt32LE(1, 14);
+  jxrHeader.writeUInt32LE(imageOffset, 18);
+  jxrHeader.write('WMPHOTO\0', imageOffset, 'ascii');
+  jxrHeader.writeUInt32BE(1, imageOffset + 12);
+  const shortJxrHeader = Buffer.from(jxrHeader.subarray(0, imageOffset + 16));
+  shortJxrHeader[imageOffset + 10] = 0x80;
+  shortJxrHeader.writeUInt16BE(1, imageOffset + 12);
+  shortJxrHeader.writeUInt16BE(0, imageOffset + 14);
+
+  try {
+    for (const [filename, buffer] of [
+      ['two-pixels.exr', exrHeader],
+      ['short-header.jxr', shortJxrHeader],
+      ['long-header.jxr', jxrHeader],
+      ['two-pixels.hdr', radianceHeader('-Y 1 +X 2')]
+    ]) {
+      await assert.rejects(client.decodeImage(new File([buffer], filename)), /16 bytes pixel buffer limit/, filename);
+    }
+  } finally {
+    client.dispose();
+  }
+});
+
 test('JXR backend with unwritten alpha ignores heap contents and explicitly reports opaque output', () => {
   const values = [NaN, Infinity, -3, 8, 0];
   const floats = new Float32Array(values.flatMap(alpha => [0.25, 0.5, 4, alpha]));
@@ -257,6 +351,7 @@ test('JXR backend with unwritten alpha ignores heap contents and explicitly repo
     assert.deepEqual([...decoded.data.slice(i * 4, i * 4 + 4)], [0.25, 0.5, 4, 1]);
   }
   assert.equal(decoded.alpha, 'opaque');
+  assert.equal(decoded.luminanceUnit, 'scRGB-80-nit');
   assert.equal(decoded.sourceAlphaDecoded, false);
   assert.ok(decoded.warnings.some(warning => /does not decode the alpha channel/.test(warning)));
   assert.throws(() => decodeJXRImage(image), /NaN or Infinity/);

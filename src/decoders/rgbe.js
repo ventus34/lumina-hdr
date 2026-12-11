@@ -1,4 +1,6 @@
-const MAX_PIXELS = 33_554_432;
+import { assertImageBufferBudget } from '../services/image-buffer-budget.js';
+
+const MAX_FLOAT32 = 3.4028234663852886e38;
 const RADIANCE_DEFAULT_CHROMATICITIES = {
   redX: 0.640, redY: 0.330,
   greenX: 0.290, greenY: 0.600,
@@ -6,15 +8,12 @@ const RADIANCE_DEFAULT_CHROMATICITIES = {
   whiteX: 1 / 3, whiteY: 1 / 3,
 };
 
-function assertDimensions(width, height) {
-  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) {
-    throw new Error(`Invalid Radiance dimensions: ${width}×${height}`);
-  }
-  const pixels = width * height;
-  if (!Number.isSafeInteger(pixels) || pixels > MAX_PIXELS) {
-    throw new Error(`Radiance image exceeds the ${MAX_PIXELS.toLocaleString()} pixel decode limit.`);
-  }
-  return pixels;
+function throwIfAborted(signal) {
+  if (!signal?.aborted) return;
+  if (signal.reason?.name === 'AbortError') throw signal.reason;
+  const error = new Error('The decode was aborted.');
+  error.name = 'AbortError';
+  throw error;
 }
 
 function multiply3(a, b) {
@@ -86,8 +85,7 @@ function readResolution(bytes, state) {
   const second = { sign: match[4], axis: match[5], count: Number(match[6]) };
   const width = first.axis === 'X' ? first.count : second.count;
   const height = first.axis === 'Y' ? first.count : second.count;
-  assertDimensions(width, height);
-  return { line, first, second, width, height };
+  return { first, second, width, height };
 }
 
 function mapCoordinate(axis, sign, index, size) {
@@ -105,13 +103,8 @@ function rgbeToRgb(r, g, b, e) {
  * Decode strict Radiance RGBE into linear Rec.709 Float32 RGBA.
  * XYZE is explicitly rejected because the channel transform is not implemented.
  */
-export function decodeRGBE(buffer, { signal } = {}) {
-  if (signal?.aborted) {
-    if (signal.reason?.name === 'AbortError') throw signal.reason;
-    const error = new Error('The decode was aborted.');
-    error.name = 'AbortError';
-    throw error;
-  }
+export function decodeRGBE(buffer, { signal, maxBytes } = {}) {
+  throwIfAborted(signal);
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
   const state = { offset: 0 };
   const magic = readLine(bytes, state, 'magic');
@@ -147,19 +140,27 @@ export function decodeRGBE(buffer, { signal } = {}) {
 
   const resolution = readResolution(bytes, state);
   const { width, height, first, second } = resolution;
-  const pixels = assertDimensions(width, height);
+  const { pixels } = assertImageBufferBudget(width, height, { maxBytes });
+  // Radiance records the multipliers already applied to the stored pixels.
+  const { exposure, colorCorrection } = headerValues;
+  if (!Number.isFinite(exposure) || exposure <= 0) throw new Error('Invalid cumulative Radiance EXPOSURE.');
+  const correction = colorCorrection.map((value) => exposure * value);
+  if (!correction.every(Number.isFinite)) throw new Error('Invalid cumulative Radiance color correction.');
+  const sourceToRec709 = colorMatrixToRec709(headerValues.primaries);
   const output = new Float32Array(pixels * 4);
-  const scanline = new Uint8Array(second.count * 4);
   const maxScanline = second.count;
   const hasModernRle = maxScanline >= 8 && maxScanline <= 32767 && bytes.length - state.offset >= 4 &&
     bytes[state.offset] === 2 && bytes[state.offset + 1] === 2 && (bytes[state.offset + 2] & 0x80) === 0;
   let cursor = state.offset;
 
-  const sourceToRec709 = colorMatrixToRec709(headerValues.primaries);
   const writePixel = (outer, inner, rByte, gByte, bByte, exponent) => {
-    const rgb = rgbeToRgb(rByte, gByte, bByte, exponent).map((value, channel) => value * headerValues.exposure * headerValues.colorCorrection[channel]);
+    const rgb = rgbeToRgb(rByte, gByte, bByte, exponent).map((value, channel) =>
+      correction[channel] > 0 ? value / correction[channel] : 0
+    );
     const converted = multiplyVector(sourceToRec709, rgb);
-    if (!converted.every(Number.isFinite)) throw new Error('Radiance pixel produced a non-finite color value.');
+    if (!converted.every((value) => Number.isFinite(value) && Math.abs(value) <= MAX_FLOAT32)) {
+      throw new Error('Radiance pixel produced a color value outside the finite Float32 range.');
+    }
     const majorValue = mapCoordinate(first.axis, first.sign, outer, first.count);
     const minorValue = mapCoordinate(second.axis, second.sign, inner, second.count);
     const x = first.axis === 'X' ? majorValue : minorValue;
@@ -172,14 +173,10 @@ export function decodeRGBE(buffer, { signal } = {}) {
   };
 
   if (hasModernRle) {
+    const scanline = new Uint8Array(maxScanline * 4);
     const channel = new Uint8Array(maxScanline);
     for (let outer = 0; outer < first.count; outer++) {
-      if (signal?.aborted) {
-        if (signal.reason?.name === 'AbortError') throw signal.reason;
-        const error = new Error('The decode was aborted.');
-        error.name = 'AbortError';
-        throw error;
-      }
+      throwIfAborted(signal);
       if (cursor + 4 > bytes.length) throw new Error(`Truncated Radiance scanline ${outer} header.`);
       if (bytes[cursor++] !== 2 || bytes[cursor++] !== 2) throw new Error(`Invalid Radiance RLE scanline marker at line ${outer}.`);
       const encodedWidth = (bytes[cursor++] << 8) | bytes[cursor++];
@@ -214,37 +211,31 @@ export function decodeRGBE(buffer, { signal } = {}) {
       }
     }
   } else {
-    let pixel = 0;
-    let shift = 0;
-    let previous = null;
-    while (pixel < pixels) {
-      if (cursor + 4 > bytes.length) throw new Error(`Truncated Radiance pixel data at pixel ${pixel}.`);
-      const r = bytes[cursor++];
-      const g = bytes[cursor++];
-      const b = bytes[cursor++];
-      const e = bytes[cursor++];
-      if (r === 1 && g === 1 && b === 1) {
-        if (!previous) throw new Error('Radiance old-style RLE run appears before any pixel.');
-        if (e === 0) {
-          shift += 8;
+    for (let outer = 0; outer < first.count; outer++) {
+      throwIfAborted(signal);
+      let inner = 0;
+      let shift = 0;
+      let previous = null;
+      while (inner < maxScanline) {
+        if (cursor + 4 > bytes.length) throw new Error(`Truncated Radiance pixel data at pixel ${outer * maxScanline + inner}.`);
+        const r = bytes[cursor++];
+        const g = bytes[cursor++];
+        const b = bytes[cursor++];
+        const e = bytes[cursor++];
+        if (r === 1 && g === 1 && b === 1) {
+          if (!previous) throw new Error('Radiance old-style RLE run appears before any pixel in the scanline.');
           if (shift > 24) throw new Error('Radiance old-style RLE run length overflows.');
-          continue;
+          const end = inner + e * (2 ** shift);
+          if (end > maxScanline) throw new Error('Radiance old-style RLE run exceeds the scanline.');
+          for (; inner < end; inner++) writePixel(outer, inner, ...previous);
+          // Consecutive repeat markers contain higher-order bytes of the same count.
+          shift += 8;
+        } else {
+          previous = [r, g, b, e];
+          writePixel(outer, inner, r, g, b, e);
+          inner++;
+          shift = 0;
         }
-        const count = e * (2 ** shift);
-        if (!Number.isSafeInteger(count) || count <= 0 || pixel + count > pixels) throw new Error('Radiance old-style RLE run exceeds the image.');
-        for (let j = 0; j < count; j++, pixel++) {
-          const outer = Math.floor(pixel / maxScanline);
-          const inner = pixel % maxScanline;
-          writePixel(outer, inner, previous[0], previous[1], previous[2], previous[3]);
-        }
-        shift = 0;
-      } else {
-        previous = [r, g, b, e];
-        const outer = Math.floor(pixel / maxScanline);
-        const inner = pixel % maxScanline;
-        writePixel(outer, inner, r, g, b, e);
-        pixel++;
-        shift = 0;
       }
     }
   }
@@ -259,7 +250,7 @@ export function decodeRGBE(buffer, { signal } = {}) {
     isHDR: true,
     alpha: 'opaque',
     luminanceUnit: 'relative',
-    warnings: [],
+    warnings: correction.includes(0) ? ['Radiance COLORCORR masks a channel. Its original values are unavailable.'] : [],
   };
 }
 

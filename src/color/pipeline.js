@@ -395,7 +395,9 @@ export function processImagePixels(image, options = {}, { mode = 'hdr', alphaMod
     if (!isOriginal) rgb = sdrMode ? toneMapLinearRgb(rgb, options) : applyGrade(rgb, options);
     let alpha = Number.isFinite(data[i + 3]) ? Math.min(1, Math.max(0, data[i + 3])) : 1;
     if (alphaPolicy === 'flatten') {
-      rgb = rgb.map((v, c) => v * alpha + background[c] * (1 - alpha));
+      const emitsLight = alpha === 0 && image.hasZeroAlphaEmission && (data[i] !== 0 || data[i + 1] !== 0 || data[i + 2] !== 0);
+      const colorWeight = emitsLight ? 1 : alpha;
+      rgb = rgb.map((v, c) => v * colorWeight + background[c] * (1 - alpha));
       alpha = 1;
     } else if (alphaPolicy === 'opaque') {
       alpha = 1;
