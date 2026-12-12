@@ -17,7 +17,7 @@ export function assertImageBufferBudget(width, height, {
   const byteLength = pixels * channels * bytesPerChannel;
   if (!Number.isSafeInteger(pixels) || !Number.isSafeInteger(byteLength) || byteLength > maxBytes) {
     const limit = maxBytes < 1024 * 1024 ? `${maxBytes} bytes` : `${(maxBytes / 1024 / 1024).toFixed(0)} MiB`;
-    throw new Error(`Decoded image would exceed the ${limit} pixel buffer limit.`);
+    throw Object.assign(new RangeError(`Decoded image would exceed the ${limit} pixel buffer limit.`), { code: 'IMAGE_BUFFER_LIMIT' });
   }
   return { pixels, byteLength };
 }

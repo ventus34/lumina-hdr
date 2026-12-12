@@ -1,7 +1,8 @@
-import { convertPrimaries, decodeHlgRgb, decodeTransfer, DEFAULT_HLG_PEAK_NITS } from '../color/pipeline.js';
+import { createPrimariesTransform, decodeHlgRgb, decodeTransfer, DEFAULT_HLG_PEAK_NITS } from '../color/pipeline.js';
+import { assertImageBufferBudget } from '../services/image-buffer-budget.js';
+import { createImageCanvas, decodeNativeSdrImage } from '../services/browser-canvas.js';
+import { throwIfAborted, withOperationTimeout, withResourceTimeout } from '../services/operations.js';
 
-const MAX_PIXELS = 33_554_432; // 512 MiB for the canonical Float32 RGBA output.
-const DECODE_TIMEOUT_MS = 60_000;
 const PQ_SCALE_PROBE_BASE64 = 'AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAAD5bWV0YQAAAAAAAAAvaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAFBpY3R1cmVIYW5kbGVyAAAAAA5waXRtAAAAAAABAAAAHmlsb2MAAAAARAAAAQABAAAAAQAAASEAAAAdAAAAKGlpbmYAAAAAAAEAAAAaaW5mZQIAAAAAAQAAYXYwMUNvbG9yAAAAAGppcHJwAAAAS2lwY28AAAAUaXNwZQAAAAAAAABAAAAAQAAAABBwaXhpAAAAAAMKCgoAAAAMYXYxQ4EATAAAAAATY29scm5jbHgACQAQAAmAAAAAF2lwbWEAAAAAAAAAAQABBAECgwQAAAAlbWRhdAoNAAAAAq//iV8qEiATCDIMEACtAgccMMEAAJiA';
 let pqScaleProbePromise;
 let avifWasmDecoderPromise;
@@ -18,30 +19,6 @@ const TRANSFERS = {
   16: 'PQ',
   18: 'HLG',
 };
-
-function abortError() {
-  if (typeof DOMException === 'function') return new DOMException('The decode was aborted.', 'AbortError');
-  const error = new Error('The decode was aborted.');
-  error.name = 'AbortError';
-  return error;
-}
-
-function throwIfAborted(signal) {
-  if (signal?.aborted) throw signal.reason?.name === 'AbortError' ? signal.reason : abortError();
-}
-
-function validateDimensions(width, height, maxBytes = 512 * 1024 * 1024) {
-  if (!Number.isSafeInteger(maxBytes) || maxBytes < 16) throw new Error('Invalid AVIF decoded image memory limit.');
-  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) {
-    throw new Error(`Invalid AVIF dimensions: ${width}×${height}`);
-  }
-  const pixels = width * height;
-  const maxPixels = Math.min(MAX_PIXELS, Math.floor(maxBytes / 16));
-  if (!Number.isSafeInteger(pixels) || pixels > maxPixels) {
-    throw new Error(`AVIF exceeds the ${maxPixels.toLocaleString()} pixel decode limit.`);
-  }
-  return pixels;
-}
 
 function readFourCC(bytes, offset) {
   if (offset < 0 || offset + 4 > bytes.length) throw new Error('Truncated AVIF box type.');
@@ -100,6 +77,62 @@ function readBoxes(bytes, start, end, visit, depth = 0) {
   }
 }
 
+function readAvifGeometry(bytes, view, properties) {
+  const geometry = {};
+  const seen = new Set();
+  for (const { type, payloadStart, end } of properties) {
+    if (!['clap', 'irot', 'imir', 'pixi'].includes(type)) continue;
+    if (seen.has(type)) throw new Error(`Duplicated AVIF ${type} property.`);
+    seen.add(type);
+    if (type === 'clap') {
+      if (end - payloadStart !== 32) throw new Error('Invalid AVIF clean aperture.');
+      const ratio = (offset, signed = false) => {
+        const n = signed ? view.getInt32(payloadStart + offset) : view.getUint32(payloadStart + offset);
+        const d = view.getUint32(payloadStart + offset + 4);
+        if (!d) throw new Error('Invalid AVIF clean aperture denominator.');
+        return n / d;
+      };
+      geometry.crop = { width: ratio(0), height: ratio(8), xOffset: ratio(16, true), yOffset: ratio(24, true) };
+    } else if (type === 'pixi') {
+      if (end - payloadStart < 6 || end - payloadStart !== 5 + bytes[payloadStart + 4]) throw new Error('Invalid AVIF pixel information.');
+      geometry.bitDepth = Math.max(...bytes.subarray(payloadStart + 5, end));
+    } else {
+      const value = bytes[payloadStart];
+      if (end - payloadStart !== 1 || value > (type === 'irot' ? 3 : 1)) throw new Error(`Invalid AVIF ${type} property.`);
+      geometry[type === 'irot' ? 'rotation' : 'mirror'] = value;
+    }
+  }
+  return geometry;
+}
+
+function mapAvifOutput(width, height, metadata) {
+  const rotation = metadata.rotation || 0;
+  const crop = metadata.crop || { width, height, xOffset: 0, yOffset: 0 };
+  const cropWidth = crop.width, cropHeight = crop.height;
+  const left = (width - cropWidth) / 2 + crop.xOffset;
+  const top = (height - cropHeight) / 2 + crop.yOffset;
+  if (![left, top, cropWidth, cropHeight].every(Number.isInteger) || left < 0 || top < 0 ||
+      cropWidth < 1 || cropHeight < 1 || left + cropWidth > width || top + cropHeight > height) {
+    throw new Error('AVIF clean aperture is outside the encoded image or requires subpixel cropping.');
+  }
+  const swapped = (rotation & 1) !== 0;
+  const outputWidth = swapped ? cropHeight : cropWidth;
+  const outputHeight = swapped ? cropWidth : cropHeight;
+  return {
+    width: outputWidth, height: outputHeight,
+    sourcePixel(x, y) {
+      // HEIF applies the clean aperture, counterclockwise rotation, then mirroring.
+      if (metadata.mirror === 0) y = outputHeight - 1 - y;
+      if (metadata.mirror === 1) x = outputWidth - 1 - x;
+      let sourceX = x, sourceY = y;
+      if (rotation === 1) [sourceX, sourceY] = [cropWidth - 1 - y, x];
+      else if (rotation === 2) [sourceX, sourceY] = [cropWidth - 1 - x, cropHeight - 1 - y];
+      else if (rotation === 3) [sourceX, sourceY] = [y, cropHeight - 1 - x];
+      return (top + sourceY) * width + left + sourceX;
+    }
+  };
+}
+
 /** Read AVIF item color metadata without trusting box lengths or allocating pixel memory. */
 export function parseAvifColorInfo(buffer) {
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
@@ -126,6 +159,7 @@ export function parseAvifColorInfo(buffer) {
   const meta = topBoxes.find((box) => box.type === 'meta');
   let primaryColrBoxes = [];
   let primaryDimensions = null;
+  let geometry;
   let colorAssociationKnown = false;
   const warningsForAssociation = [];
   if (meta && meta.end - meta.payloadStart >= 4) {
@@ -179,6 +213,7 @@ export function parseAvifColorInfo(buffer) {
         const indices = associations.get(primaryItemId) || [];
         colorAssociationKnown = associations.has(primaryItemId);
         const primaryProperties = indices.map((index) => properties[index - 1]).filter(Boolean);
+        geometry = readAvifGeometry(bytes, view, primaryProperties);
         primaryColrBoxes = primaryProperties.filter((property) => property.type === 'colr').map((property) => ({
           type: readFourCC(bytes, property.payloadStart),
           start: property.payloadStart + 4,
@@ -213,6 +248,7 @@ export function parseAvifColorInfo(buffer) {
       primariesName: 'unspecified',
       transferName: 'unspecified',
       ...primaryDimensions,
+      ...geometry,
       sourceHDR: false,
       sourceHDRKnown: false,
       warnings: [...warningsForAssociation, candidates.length
@@ -243,14 +279,11 @@ export function parseAvifColorInfo(buffer) {
     primariesName: PRIMARIES[primaries] || `CICP ${primaries}`,
     transferName: TRANSFERS[transfer] || `CICP ${transfer}`,
     ...primaryDimensions,
+    ...geometry,
     sourceHDR: colorAssociationKnown && (transfer === 16 || transfer === 18),
     sourceHDRKnown: colorAssociationKnown,
     warnings,
   };
-}
-
-function srgbToLinear(value) {
-  return decodeTransfer(value / 255, 'srgb');
 }
 
 function pqToScRgb80(encoded) {
@@ -287,7 +320,7 @@ async function hasVerifiedPqScale(signal, holdWorkOnAbort = false) {
       return [0, 1, 2].every((channel) => Math.abs(decoded.data[channel] - expected) <= tolerance);
     })().catch(() => false);
   }
-  return withTimeout(pqScaleProbePromise, signal, { holdWorkOnAbort });
+  return withOperationTimeout(pqScaleProbePromise, signal, { holdWorkOnAbort });
 }
 
 /** Convert jSquash's untonemapped 16-bit AV1 RGB samples to canonical linear RGB. */
@@ -303,33 +336,37 @@ export function decodeAVIFHighBitImage(image, metadata, { signal, maxBytes = 512
     throw new Error('AVIF HLG decoding currently requires BT.2020 primaries for its display OOTF.');
   }
   if (![0, 1, 9, 10].includes(metadata.matrix)) throw new Error(`AVIF YUV matrix ${metadata.matrix} is not supported by the HDR decoder.`);
-  const pixels = validateDimensions(image.width, image.height, maxBytes);
-  if (image.data.length !== pixels * 4) throw new Error('AVIF high-bit decoder returned an inconsistent RGBA buffer.');
+  const rawPixels = assertImageBufferBudget(image.width, image.height, { maxBytes }).pixels;
+  if (image.data.length !== rawPixels * 4 || (metadata.width && metadata.width !== image.width) ||
+      (metadata.height && metadata.height !== image.height)) throw new Error('AVIF high-bit decoder dimensions do not match the primary item.');
+  const { width, height, sourcePixel } = mapAvifOutput(image.width, image.height, metadata);
+  const pixels = assertImageBufferBudget(width, height, { maxBytes }).pixels;
   const data = new Float32Array(pixels * 4);
   const transferName = metadata.transfer === 16 ? 'pq' : 'hlg';
+  const toRec709 = createPrimariesTransform(primaryName, 'rec709');
   const warnings = metadata.transfer === 18
     ? [...metadata.warnings, `HLG uses the BT.2100 display OOTF with a fixed ${DEFAULT_HLG_PEAK_NITS} cd/m² peak and gamma 1.2.`]
     : [...metadata.warnings];
   for (let i = 0; i < pixels; i++) {
     if ((i & 0x3fff) === 0) throwIfAborted(signal);
-    const offset = i * 4;
+    const offset = sourcePixel(i % width, Math.floor(i / width)) * 4;
     const encoded = [image.data[offset] / 65535, image.data[offset + 1] / 65535, image.data[offset + 2] / 65535];
     const linear = metadata.transfer === 18
       ? decodeHlgRgb(encoded, { peakNits: DEFAULT_HLG_PEAK_NITS, gamma: 1.2, referenceWhiteNits: 80 })
       : encoded.map((channel) => decodeTransfer(channel, transferName));
-    const rec709 = convertPrimaries(linear, primaryName, 'rec709');
+    const rec709 = toRec709(linear);
     const alpha = image.data[offset + 3] / 65535;
     if (!Number.isFinite(alpha) || alpha < 0 || alpha > 1 || !rec709.every((channel) => Number.isFinite(channel) && Math.abs(channel) <= 3.402823466e38)) {
       throw new Error(`AVIF pixel ${i} contains an invalid high-bit channel.`);
     }
-    data[offset] = rec709[0];
-    data[offset + 1] = rec709[1];
-    data[offset + 2] = rec709[2];
-    data[offset + 3] = alpha;
+    data[i * 4] = rec709[0];
+    data[i * 4 + 1] = rec709[1];
+    data[i * 4 + 2] = rec709[2];
+    data[i * 4 + 3] = alpha;
   }
   return {
-    width: image.width,
-    height: image.height,
+    width,
+    height,
     data,
     colorSpace: 'linear-rec709',
     sourceHDR: true,
@@ -338,6 +375,8 @@ export function decodeAVIFHighBitImage(image, metadata, { signal, maxBytes = 512
     isHDR: true,
     alpha: 'straight',
     luminanceUnit: 'scRGB-80-nit',
+    bitDepth: metadata.bitDepth,
+    sourceColor: { primaries: primaryName, transfer: transferName },
     warnings,
   };
 }
@@ -359,72 +398,11 @@ async function getAVIFWasmDecoder() {
 
 async function decodeAVIFWithWasm(bytes, metadata, signal, maxBytes, holdWorkOnAbort) {
   throwIfAborted(signal);
-  const decode = await withTimeout(getAVIFWasmDecoder(), signal, { holdWorkOnAbort });
-  const exactBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-  const image = await withTimeout(decode(exactBuffer, { bitDepth: 16 }), signal, { holdWorkOnAbort });
+  const decode = await withOperationTimeout(getAVIFWasmDecoder(), signal, { holdWorkOnAbort });
+  const exactBuffer = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.slice().buffer;
+  const image = await withOperationTimeout(decode(exactBuffer, { bitDepth: 16 }), signal, { holdWorkOnAbort });
   throwIfAborted(signal);
   return decodeAVIFHighBitImage(image, metadata, { signal, maxBytes });
-}
-
-function makeCanvas(width, height) {
-  if (typeof OffscreenCanvas === 'function') return new OffscreenCanvas(width, height);
-  if (typeof document !== 'undefined' && document.createElement) {
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    return canvas;
-  }
-  throw new Error('No Canvas implementation is available for AVIF decoding.');
-}
-
-function isAbort(error) {
-  return error?.name === 'AbortError';
-}
-
-async function withTimeout(promise, signal, { holdWorkOnAbort = false } = {}) {
-  throwIfAborted(signal);
-  let timeoutId;
-  let removeAbortListener = () => {};
-  const timeout = new Promise((_, reject) => {
-    timeoutId = setTimeout(() => reject(new Error('AVIF decoding timed out after 60 seconds.')), DECODE_TIMEOUT_MS);
-    if (signal && !holdWorkOnAbort) {
-      const onAbort = () => reject(abortError());
-      signal.addEventListener('abort', onAbort, { once: true });
-      removeAbortListener = () => signal.removeEventListener('abort', onAbort);
-    }
-  });
-  try {
-    return await Promise.race([promise, timeout]);
-  } finally {
-    clearTimeout(timeoutId);
-    removeAbortListener();
-  }
-}
-
-async function withResourceTimeout(promise, signal, dispose, { holdWorkOnAbort = false } = {}) {
-  let abandoned = false;
-  let resource = null;
-  let disposed = false;
-  const disposeOnce = (value) => {
-    if (disposed) return;
-    disposed = true;
-    dispose(value);
-  };
-  const observed = Promise.resolve(promise).then((value) => {
-    resource = value;
-    if (abandoned || signal?.aborted) {
-      disposeOnce(value);
-      throw abortError();
-    }
-    return value;
-  });
-  try {
-    return await withTimeout(observed, signal, { holdWorkOnAbort });
-  } catch (error) {
-    abandoned = true;
-    if (resource) disposeOnce(resource);
-    throw error;
-  }
 }
 
 async function tryDecodePqFloat16(bytes, metadata, signal, maxBytes = 512 * 1024 * 1024, holdWorkOnAbort = false) {
@@ -433,22 +411,20 @@ async function tryDecodePqFloat16(bytes, metadata, signal, maxBytes = 512 * 1024
   let frame;
   try {
     if (typeof ImageDecoder.isTypeSupported === 'function' &&
-        !await withTimeout(ImageDecoder.isTypeSupported('image/avif'), signal, { holdWorkOnAbort })) return null;
+        !await withOperationTimeout(ImageDecoder.isTypeSupported('image/avif'), signal, { holdWorkOnAbort })) return null;
     decoder = new ImageDecoder({ data: bytes, type: 'image/avif', preferAnimation: false });
-    await withTimeout(decoder.tracks.ready, signal, { holdWorkOnAbort });
-    const result = await withTimeout(decoder.decode({ frameIndex: 0 }), signal, { holdWorkOnAbort });
+    await withOperationTimeout(decoder.tracks.ready, signal, { holdWorkOnAbort });
+    const result = await withResourceTimeout(decoder.decode({ frameIndex: 0 }), signal, (late) => late.image?.close(), { holdWorkOnAbort });
     frame = result.image;
     if (!frame) throw new Error('AVIF decoder returned no image frame.');
     const colorSpace = frame.colorSpace;
-    if (colorSpace?.transfer !== 'pq' || !colorSpace.primaries) return null;
-    if (metadata.primaries === 9 && colorSpace.primaries !== 'bt2020') return null;
-    if (metadata.primaries === 12 && !['smpte432', 'bt709', 'bt2020'].includes(colorSpace.primaries)) return null;
+    if (colorSpace?.transfer !== 'pq' || colorSpace.primaries !== 'bt2020') return null;
 
     const width = frame.displayWidth || frame.codedWidth;
     const height = frame.displayHeight || frame.codedHeight;
-    const pixels = validateDimensions(width, height, maxBytes);
+    const pixels = assertImageBufferBudget(width, height, { maxBytes }).pixels;
     throwIfAborted(signal);
-    const canvas = makeCanvas(width, height);
+    const canvas = createImageCanvas(width, height);
     const context = canvas.getContext('2d', {
       colorSpace: 'srgb-linear',
       colorType: 'float16',
@@ -488,85 +464,16 @@ async function tryDecodePqFloat16(bytes, metadata, signal, maxBytes = 512 * 1024
       sourceHDRKnown: metadata.sourceHDRKnown,
       alpha: 'straight',
       luminanceUnit: 'scRGB-80-nit',
+      bitDepth: metadata.bitDepth,
+      sourceColor: { primaries: 'rec2020', transfer: 'pq' },
       warnings: [],
     };
   } catch (error) {
-    if (isAbort(error)) throw error;
+    if (error?.name === 'AbortError') throw error;
     return null;
   } finally {
     frame?.close?.();
     decoder?.close?.();
-  }
-}
-
-async function decodeWithBrowserCanvas(blob, signal, maxBytes, holdWorkOnAbort) {
-  throwIfAborted(signal);
-  if (typeof createImageBitmap === 'function') {
-    const bitmap = await withResourceTimeout(createImageBitmap(blob), signal, (value) => value?.close?.(), { holdWorkOnAbort });
-    try {
-      const width = bitmap.width;
-      const height = bitmap.height;
-      const pixels = validateDimensions(width, height, maxBytes);
-      throwIfAborted(signal);
-      const canvas = makeCanvas(width, height);
-      const context = canvas.getContext('2d', { colorSpace: 'srgb', colorType: 'unorm8', willReadFrequently: true });
-      if (!context) throw new Error('Failed to create an sRGB canvas context for AVIF.');
-      context.drawImage(bitmap, 0, 0);
-      const imageData = context.getImageData(0, 0, width, height, { colorSpace: 'srgb', pixelFormat: 'rgba-unorm8' });
-      if (imageData.data.length !== pixels * 4) throw new Error('AVIF canvas returned an inconsistent pixel buffer.');
-      const data = new Float32Array(pixels * 4);
-      for (let i = 0; i < data.length; i += 4) {
-        if ((i & 0x3ffff) === 0) throwIfAborted(signal);
-        data[i] = srgbToLinear(imageData.data[i]);
-        data[i + 1] = srgbToLinear(imageData.data[i + 1]);
-        data[i + 2] = srgbToLinear(imageData.data[i + 2]);
-        data[i + 3] = imageData.data[i + 3] / 255;
-      }
-      return { width, height, data };
-    } finally {
-      bitmap.close?.();
-    }
-  }
-
-  if (typeof Image !== 'function' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
-    throw new Error('This browser has no supported AVIF image decoder.');
-  }
-  const url = URL.createObjectURL(blob);
-  let image;
-  try {
-    image = await withTimeout(new Promise((resolve, reject) => {
-      const img = new Image();
-      image = img;
-      img.onload = () => resolve(img);
-      img.onerror = () => reject(new Error('Failed to decode AVIF image.'));
-      img.src = url;
-    }), signal, { holdWorkOnAbort });
-    throwIfAborted(signal);
-    const width = image.naturalWidth || image.width;
-    const height = image.naturalHeight || image.height;
-    const pixels = validateDimensions(width, height, maxBytes);
-    const canvas = makeCanvas(width, height);
-    const context = canvas.getContext('2d', { colorSpace: 'srgb', colorType: 'unorm8', willReadFrequently: true });
-    if (!context) throw new Error('Failed to create an sRGB canvas context for AVIF.');
-    context.drawImage(image, 0, 0, width, height);
-    const imageData = context.getImageData(0, 0, width, height, { colorSpace: 'srgb', pixelFormat: 'rgba-unorm8' });
-    if (imageData.data.length !== pixels * 4) throw new Error('AVIF canvas returned an inconsistent pixel buffer.');
-    const data = new Float32Array(pixels * 4);
-    for (let i = 0; i < data.length; i += 4) {
-      if ((i & 0x3ffff) === 0) throwIfAborted(signal);
-      data[i] = srgbToLinear(imageData.data[i]);
-      data[i + 1] = srgbToLinear(imageData.data[i + 1]);
-      data[i + 2] = srgbToLinear(imageData.data[i + 2]);
-      data[i + 3] = imageData.data[i + 3] / 255;
-    }
-    return { width, height, data };
-  } finally {
-    if (image) {
-      image.onload = null;
-      image.onerror = null;
-      image.src = '';
-    }
-    URL.revokeObjectURL(url);
   }
 }
 
@@ -582,27 +489,27 @@ export async function decodeAVIF(buffer, fileOrBlob, { signal, maxBytes = 512 * 
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
   const metadata = parseAvifColorInfo(bytes);
   if (!metadata.width || !metadata.height) throw new Error('AVIF primary item has no verifiable ispe dimensions; refusing an unbounded decode.');
-  validateDimensions(metadata.width, metadata.height, maxBytes);
-  const blob = fileOrBlob || new Blob([bytes], { type: 'image/avif' });
+  assertImageBufferBudget(metadata.width, metadata.height, { maxBytes });
 
-  if (metadata.transfer === 16 && metadata.sourceHDRKnown && await hasVerifiedPqScale(signal, holdWorkOnAbort)) {
+  const hasTransform = metadata.crop || metadata.rotation || metadata.mirror !== undefined;
+  if (metadata.transfer === 16 && metadata.primaries === 9 && metadata.sourceHDRKnown && !hasTransform &&
+      await hasVerifiedPqScale(signal, holdWorkOnAbort)) {
     const hdr = await tryDecodePqFloat16(bytes, metadata, signal, maxBytes, holdWorkOnAbort);
     if (hdr) return { ...hdr, warnings: [...metadata.warnings] };
   }
 
   if (metadata.sourceHDRKnown && [16, 18].includes(metadata.transfer)) {
     try {
-      const hdr = await decodeAVIFWithWasm(bytes, metadata, signal, maxBytes, holdWorkOnAbort);
-      return { ...hdr, warnings: [...hdr.warnings] };
+      return await decodeAVIFWithWasm(bytes, metadata, signal, maxBytes, holdWorkOnAbort);
     } catch (error) {
-      if (isAbort(error)) throw error;
+      if (error?.name === 'AbortError') throw error;
       // Preserve the native browser fallback below, but report the loss clearly.
     }
   }
 
-  const fallback = await decodeWithBrowserCanvas(blob, signal, maxBytes, holdWorkOnAbort);
+  const blob = fileOrBlob || new Blob([bytes], { type: 'image/avif' });
+  const fallback = await decodeNativeSdrImage(blob, { signal, maxBytes, holdWorkOnAbort });
   const warnings = [...metadata.warnings];
-  let decodedHDR = false;
   if (metadata.sourceHDR) {
     const reason = metadata.transfer === 18
       ? 'The HLG AVIF could not be decoded through the supported high-bit path; it was decoded through the browser SDR path and HDR detail was lost.'
@@ -619,9 +526,7 @@ export async function decodeAVIF(buffer, fileOrBlob, { signal, maxBytes = 512 * 
     colorSpace: 'linear-rec709',
     sourceHDR: metadata.sourceHDR,
     sourceHDRKnown: metadata.sourceHDRKnown,
-    decodedHDR,
-    isHDR: decodedHDR,
-    alpha: 'straight',
+    decodedHDR: false,
     luminanceUnit: 'relative',
     warnings,
   };

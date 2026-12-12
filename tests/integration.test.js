@@ -38,7 +38,7 @@ function pqToNits(value) {
 test('file decode → processed RGBE export → file decode applies exposure once', async () => {
   const bytes = encodeRGBE(2, 1, new Float32Array([0.25, 0.5, 1, 1, 2, 4, 8, 1]));
   const source = await decodeImage(new File([bytes], 'source.hdr'));
-  const blob = await exportImageBlob(source, { ...neutral, exposure: 1 }, { format: 'hdr' });
+  const blob = await exportImageBlob(source, { ...neutral, exposure: 1, sdrWhite: 80 }, { format: 'hdr' });
   const result = await decodeImage(new File([blob], 'processed.hdr'));
   assert.equal(result.width, 2);
   assert.equal(result.height, 1);

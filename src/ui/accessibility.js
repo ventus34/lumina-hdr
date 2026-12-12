@@ -54,7 +54,7 @@ export function createPixelModeSynchronizer(formatSelect, pixelModeSelect, group
  * events on #canvas-container and may publish renderer state with
  * `lumina:viewport-state` on the same element.
  */
-export function initAccessibility() {
+export function initAccessibility(onTabChange) {
   if (document.body.dataset.accessibilityInitialized === 'true') return;
   document.body.dataset.accessibilityInitialized = 'true';
 
@@ -66,11 +66,13 @@ export function initAccessibility() {
   const syncTabs = (selectedTab) => {
     tabs.forEach((tab) => {
       const selected = tab === selectedTab;
+      tab.classList.toggle('active', selected);
       tab.setAttribute('aria-selected', String(selected));
       tab.tabIndex = selected ? 0 : -1;
     });
     panels.forEach((panel) => {
       const selected = panel.id === selectedTab?.getAttribute('aria-controls');
+      panel.classList.toggle('active', selected);
       panel.setAttribute('aria-hidden', String(!selected));
     });
   };
@@ -79,7 +81,10 @@ export function initAccessibility() {
   if (activeTab) syncTabs(activeTab);
 
   tabs.forEach((tab, index) => {
-    tab.addEventListener('click', () => syncTabs(tab));
+    tab.addEventListener('click', () => {
+      syncTabs(tab);
+      onTabChange?.(tab);
+    });
     tab.addEventListener('keydown', (event) => {
       let nextIndex;
       if (event.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length;
@@ -271,37 +276,6 @@ export function initAccessibility() {
     count.setAttribute('aria-atomic', 'true');
   });
 
-  const batchTableBody = byId('batch-table-body');
-  if (batchTableBody) {
-    const labelBatchRemoveButtons = () => {
-      batchTableBody.querySelectorAll('.btn-remove-row').forEach((button) => {
-        const filename = button.closest('tr')?.querySelector('td:nth-child(2)')?.textContent?.trim();
-        button.setAttribute('aria-label', filename ? `Remove ${filename}` : 'Remove file');
-      });
-    };
-    labelBatchRemoveButtons();
-    new MutationObserver(labelBatchRemoveButtons).observe(batchTableBody, {
-      childList: true,
-      subtree: true,
-    });
-  }
-
-  const batchProgress = byId('batch-percentage');
-  if (batchProgress) {
-    const syncBatchProgress = () => {
-      const percentage = Number.parseFloat(batchProgress.textContent) || 0;
-      const value = Math.max(0, Math.min(100, percentage));
-      batchProgress.setAttribute('aria-valuenow', String(value));
-      batchProgress.setAttribute('aria-valuetext', `${value}% complete`);
-    };
-    syncBatchProgress();
-    new MutationObserver(syncBatchProgress).observe(batchProgress, {
-      childList: true,
-      characterData: true,
-      subtree: true,
-    });
-  }
-
   const loadingOverlay = byId('loading-overlay');
   if (loadingOverlay) {
     const syncLoadingState = () => {
@@ -327,45 +301,6 @@ export function initAccessibility() {
   document.querySelectorAll('[role="button"]').forEach((element) => {
     if (element.tagName !== 'BUTTON') addButtonKeyboardSupport(element);
   });
-
-  const galleryTrack = byId('gallery-track');
-  const syncGalleryThumbnails = () => {
-    if (!galleryTrack) return;
-    const thumbnails = [...galleryTrack.querySelectorAll('.gallery-thumb-item')];
-    thumbnails.forEach((thumbnail, index) => {
-      const name = thumbnail.querySelector('.gallery-thumb-name')?.textContent?.trim() || `image ${index + 1}`;
-      thumbnail.setAttribute('role', 'button');
-      thumbnail.setAttribute('aria-label', `Open image ${name}`);
-      thumbnail.setAttribute('aria-pressed', String(thumbnail.classList.contains('active')));
-      thumbnail.tabIndex = thumbnail.classList.contains('active') || index === 0 ? 0 : -1;
-      addButtonKeyboardSupport(thumbnail);
-      if (thumbnail.dataset.keyboardNavigationBound) return;
-      thumbnail.dataset.keyboardNavigationBound = 'true';
-      thumbnail.addEventListener('keydown', (event) => {
-        let nextIndex;
-        if (event.key === 'ArrowRight' || event.key === 'ArrowDown') nextIndex = index + 1;
-        else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') nextIndex = index - 1;
-        else if (event.key === 'Home') nextIndex = 0;
-        else if (event.key === 'End') nextIndex = thumbnails.length - 1;
-        else return;
-
-        event.preventDefault();
-        const next = thumbnails[Math.max(0, Math.min(thumbnails.length - 1, nextIndex))];
-        next?.focus();
-        next?.click();
-      });
-    });
-  };
-
-  if (galleryTrack) {
-    syncGalleryThumbnails();
-    new MutationObserver(syncGalleryThumbnails).observe(galleryTrack, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['class'],
-    });
-  }
 
   const hideDecorativeIcons = (root) => {
     if (root.matches?.('svg') && !root.hasAttribute('aria-label') && !root.querySelector('title')) {

@@ -130,7 +130,7 @@ await check('Native SDR PNG import → neutral SDR export preserves pixels and a
 await check('RGBE service import and processed HDR export apply exposure', async () => {
   const bytes=encodeRGBE(1,1,new Float32Array([0.25,0.5,1,1]));
   const decoded=await decodeImage(new File([bytes],'source.hdr'));
-  const blob=await exportImageBlob(decoded,{...neutral,exposure:1},{format:'hdr',alphaMode:'preserve'});
+  const blob=await exportImageBlob(decoded,{...neutral,exposure:1,sdrWhite:80},{format:'hdr',alphaMode:'preserve'});
   const roundTrip=await decodeImage(new File([blob],'processed.hdr'));
   const expected=[0.5,1,2];
   ensure(expected.every((value,i) => Math.abs(roundTrip.data[i]-value)<0.02),`RGB=${[...roundTrip.data].slice(0,3)}`);
@@ -303,6 +303,193 @@ await check('Batch retains same-name files and unlocks rows after completion and
   byId('btn-batch-cancel').click();
   await waitFor(() => byId('batch-status-title').textContent === 'Processing Cancelled', 'Batch conversion did not cancel');
   ensure(!table.querySelector('.btn-remove-row').disabled && downloads.length === 2, 'Cancellation must unlock rows and skip the pending download');
+});
+
+function setControl(id, value, type = 'change') {
+  const input = byId(id);
+  input.value = value;
+  input.dispatchEvent(new viewer.Event(type, { bubbles: true }));
+}
+
+function afterPaint() {
+  return new Promise(resolve => viewer.requestAnimationFrame(() => viewer.requestAnimationFrame(resolve)));
+}
+
+async function makeGrayFile(value, name) {
+  const source = viewer.document.createElement('canvas');
+  source.width = source.height = 2;
+  const context = source.getContext('2d');
+  context.fillStyle = `rgb(${value}, ${value}, ${value})`;
+  context.fillRect(0, 0, 2, 2);
+  const blob = await new Promise(resolve => source.toBlob(resolve));
+  return new viewer.File([blob], name, { type: 'image/png' });
+}
+
+function viewportPixel() {
+  const canvas = byId('hdr-canvas');
+  const gl = canvas.getContext('webgl2');
+  const sample = new Uint8Array(4);
+  gl.readPixels(canvas.width >> 1, canvas.height >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sample);
+  return sample;
+}
+
+await check('HDR PNG and RGBE preserve decoded luminance through a full export and import', async () => {
+  const source = { width: 1, height: 1, sourceHDR: true, luminanceUnit: 'scRGB-80-nit', data: new Float32Array([12.5, 12.5, 12.5, 1]) };
+  for (const format of ['png16pq', 'png16hlg', 'png16hdr', 'hdr']) {
+    const blob = await exportImageBlob(source, { ...neutral, sdrWhite: 300 }, { format });
+    const output = await decodeImage(new File([blob], format === 'hdr' ? 'sample.hdr' : 'sample.png'));
+    ensure(output.decodedHDR && output.luminanceUnit === 'scRGB-80-nit', `${format} lost HDR luminance metadata`);
+    ensure(Math.abs(output.data[0] * 80 - 1000) < 6, `${format} changed 1000 nits to ${output.data[0] * 80}`);
+  }
+});
+
+await check('HLG AVIF keeps its HDR pixels and associated rotation through the browser worker', async () => {
+  byId('btn-tab-viewer').click();
+  const response = await fetch('/tests/fixtures/hlg-portrait.avif');
+  const file = new viewer.File([await response.blob()], 'portrait.avif', { type: 'image/avif' });
+  selectFiles(viewer, 'file-input', [file]);
+  await waitFor(() => byId('meta-name').textContent === file.name, 'Rotated AVIF did not load');
+  ensure(byId('meta-resolution').textContent === '64 × 128 px', 'The decoded HDR pixels ignored the AVIF rotation');
+  ensure(byId('meta-format').textContent.includes('decoded HDR'), 'Rotated AVIF lost HDR');
+});
+
+await check('The preview composites transparency and filters without bleeding hidden RGB', async () => {
+  const reference = document.createElement('canvas');
+  reference.width = 4;
+  reference.height = 2;
+  document.querySelector('#fixture').append(reference);
+  const preview = new WebGLRenderer(reference);
+  try {
+    preview.setImage(2, 1, new Float32Array([1, 0, 0, 0, 0, 0, 1, 1]), { alpha: 'straight' });
+    preview.render(neutral, true);
+    const pixels = preview.readPixels();
+    ensure(pixels[0] < 40 && pixels[2] < 50 && pixels[3] === 255, 'A fully transparent red pixel is visible');
+    ensure(pixels[4] < 50 && pixels[6] > 100, `Unexpected edge color: ${pixels.slice(4, 8)}`);
+    ensure(pixels[12] === 0 && pixels[14] === 255, 'The opaque blue pixel changed');
+  } finally {
+    preview.dispose();
+    reference.remove();
+  }
+});
+
+await check('The clamped SDR preview and pixel inspector use the same gamma and white point', async () => {
+  const file = await makeGrayFile(119, 'gamma-test.png');
+  selectFiles(viewer, 'file-input', [file]);
+  await waitFor(() => byId('meta-name').textContent === file.name, 'Gray SDR file did not load');
+  setControl('select-preview-mode', 'sdr');
+  setControl('slider-gamma', 1, 'input');
+  await afterPaint();
+  const rect = byId('hdr-canvas').getBoundingClientRect();
+  viewer.dispatchEvent(new viewer.PointerEvent('pointermove', { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 }));
+  const shown = Number(byId('hud-sdr-rgb').textContent.match(/RGB \((\d+)/)?.[1]);
+  ensure(Math.abs(shown - viewportPixel()[0]) <= 1, `Inspector displayed ${shown}, preview displayed ${viewportPixel()[0]}`);
+  ensure(viewportPixel()[0] < 60, 'Gamma 1.0 did not affect the preview');
+  setControl('select-preset', 'linear');
+  setControl('select-preview-mode', 'hdr');
+});
+
+await check('Presets keep SDR settings across HDR images, synchronize metadata, and report storage errors', async () => {
+  const save = (name) => {
+    byId('input-preset-name').value = name;
+    byId('btn-save-preset').click();
+    return byId('select-preset').value;
+  };
+  setControl('slider-sdr-boost', 4, 'input');
+  setControl('select-sdr-white', 300);
+  const preset = save('AB 1');
+  ensure(save('AB-1') !== preset, 'Different preset names share an ID');
+  const hdr = new viewer.File([encodeRGBE(1, 1, new Float32Array([1, 1, 1, 1]))], 'preset-test.hdr');
+  selectFiles(viewer, 'file-input', [hdr]);
+  await waitFor(() => byId('meta-name').textContent === hdr.name, 'HDR test file did not load');
+  setControl('select-preset', 'linear');
+  ensure(byId('meta-peak-nits').textContent.includes('reference = 200 nits'), 'Selecting a preset left the HDR metadata stale');
+  setControl('select-preset', preset);
+  const sdr = await makeGrayFile(127, 'boost.png');
+  selectFiles(viewer, 'file-input', [sdr]);
+  await waitFor(() => byId('meta-name').textContent === sdr.name, 'SDR test file did not load');
+  ensure(byId('slider-sdr-boost').value === '4' && !byId('slider-sdr-boost').disabled, 'Hidden SDR boost was not restored');
+  const original = viewer.Storage.prototype.setItem;
+  try {
+    viewer.Storage.prototype.setItem = () => { throw new viewer.DOMException('Quota exhausted', 'QuotaExceededError'); };
+    ensure(save('Storage full') === preset && byId('toast').classList.contains('error'), 'A failed storage write was reported as success');
+  } finally {
+    viewer.Storage.prototype.setItem = original;
+  }
+});
+
+await check('The gallery keeps its committed selection after a failed decode', async () => {
+  const good = await makeGrayFile(100, 'good.png');
+  const bad = new viewer.File(['not an EXR image'], 'bad.exr');
+  selectFiles(viewer, 'file-input', [good, bad]);
+  await waitFor(() => byId('meta-name').textContent === good.name, 'Gallery did not load the first frame');
+  const track = byId('gallery-track');
+  track.querySelectorAll('button')[1].click();
+  await waitFor(() => track.querySelector('.failed'), 'Gallery did not report the failed image');
+  ensure(byId('meta-name').textContent === good.name && track.querySelector('.active')?.textContent.includes(good.name), 'Gallery and viewport disagree about the active file');
+});
+
+await check('Histogram sampling represents alternating columns in a large image', async () => {
+  const w = 500, h = 400;
+  const c = viewer.document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d');
+  ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = '#fff';
+  for (let x = 1; x < w; x += 2) ctx.fillRect(x, 0, 1, h);
+  const blob = await new Promise(resolve => c.toBlob(resolve));
+  selectFiles(viewer, 'file-input', [new viewer.File([blob], 'stripes.png')]);
+  await waitFor(() => byId('meta-name').textContent === 'stripes.png', 'Histogram test image did not load');
+  const rect = byId('histogram-canvas').getBoundingClientRect();
+  byId('histogram-canvas').dispatchEvent(new viewer.PointerEvent('pointermove', { clientX: rect.left + 0.1, clientY: rect.top + 10 }));
+  await afterPaint();
+  const black = parseFloat(byId('histogram-tooltip').querySelectorAll('.tooltip-value')[2].textContent);
+  ensure(Math.abs(black - 50) < 1, `Histogram reported ${black}% black instead of 50%`);
+});
+
+await check('Concurrent Viewer and Batch jobs both finish and warnings stay on the batch row', async () => {
+  const hlgResponse = await fetch('/tests/fixtures/hlg-gray-512.avif');
+  const hlg = new viewer.File([await hlgResponse.blob()], 'batch-hlg.avif', { type: 'image/avif' });
+  const image = new viewer.File([encodeRGBE(1, 1, new Float32Array([0.75, 0.75, 0.75, 1]))], 'concurrent.hdr');
+  byId('btn-tab-batch').click();
+  byId('btn-batch-clear').click();
+  selectFiles(viewer, 'batch-file-input', [hlg]);
+  const row = byId('batch-table-body').rows[0];
+  setControl('batch-select-export-format', 'png16pq');
+  byId('btn-batch-start').click();
+  byId('btn-tab-viewer').click();
+  selectFiles(viewer, 'file-input', [image]);
+  await waitFor(() => byId('meta-name').textContent === image.name && byId('batch-status-title').textContent === 'Processing Completed', 'Concurrent conversion or import did not complete');
+  ensure(byId('batch-table-body').rows[0] === row, 'Progress must update the original row');
+  ensure(row.querySelector('.badge-warning') && row.textContent.includes('HLG uses'), 'Batch did not retain the decoder warning');
+  byId('btn-tab-batch').click();
+  byId('btn-batch-start').click();
+  byId('btn-batch-cancel').click();
+  await waitFor(() => byId('batch-status-title').textContent === 'Processing Cancelled', 'Batch did not cancel');
+  ensure(byId('batch-percentage').textContent === '0%', 'An unprocessed cancelled batch reported 100%');
+});
+
+await check('Recovering the real Viewer applies the most recent exposure', async () => {
+  byId('btn-tab-viewer').click();
+  setControl('select-preset', 'linear');
+  setControl('select-preview-mode', 'hdr');
+  const canvas = byId('hdr-canvas');
+  const gl = canvas.getContext('webgl2');
+  const extension = gl.getExtension('WEBGL_lose_context');
+  ensure(extension, 'WebGL context-loss simulation is unavailable');
+  const source = await makeGrayFile(119, 'restore.png');
+  selectFiles(viewer, 'file-input', [source]);
+  await waitFor(() => byId('meta-name').textContent === source.name, 'GPU recovery test image did not load');
+  await afterPaint();
+  const before = viewportPixel()[0];
+  extension.loseContext();
+  await waitFor(() => !byId('renderer-status').hidden, 'Context loss did not show a status');
+  setControl('slider-exposure', 2, 'input');
+  await afterPaint();
+  extension.restoreContext();
+  await waitFor(() => byId('renderer-status').hidden, 'The graphics context did not recover');
+  await afterPaint();
+  ensure(viewportPixel()[0] > before + 50, 'Recovery used the exposure from before context loss');
 });
 
 viewerFrame.remove();

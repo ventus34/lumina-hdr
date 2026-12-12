@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -35,6 +35,9 @@ jobs:
 
       - name: Build portable HTML
         run: npm run build
+
+      - name: Run browser regression tests
+        run: npm run test:browser
 
       - name: Validate and build GitHub Pages profile
         run: npm run build:pages

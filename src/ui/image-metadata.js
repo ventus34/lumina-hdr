@@ -24,7 +24,8 @@ export function formatDecodedInfo(name, decoded = {}) {
   switch (ext) {
     case 'jxr':
     case 'wdp':
-      format = ext === 'jxr' ? 'JPEG XR (.jxr)' : 'JPEG XR (.wdp)';
+    case 'hdp':
+      format = `JPEG XR (.${ext})`;
       depth = actualDepth || (decodedHDR ? 'Floating-point samples' : 'Integer samples');
       break;
     case 'exr':
@@ -32,10 +33,12 @@ export function formatDecodedInfo(name, decoded = {}) {
       depth = actualDepth || '32-bit Float';
       break;
     case 'hdr':
+    case 'rgbe':
       format = 'Radiance HDR (.hdr)';
       depth = '32-bit RGBE';
       break;
     case 'avif':
+    case 'avifs':
       format = !sourceHDRKnown
         ? `AVIF (source HDR unknown; decoded ${decodedHDR ? 'HDR' : 'SDR'})`
         : sourceHDR && !decodedHDR
@@ -48,7 +51,8 @@ export function formatDecodedInfo(name, decoded = {}) {
       depth = actualDepth || (decodedHDR ? '10-bit PQ/HLG' : '8-bit Integer');
       break;
     case 'png':
-      format = decodedHDR ? 'Image (PNG)' : 'SDR Image (PNG)';
+      format = decodedHDR ? `HDR PNG (${decoded.sourceColor?.transfer?.toUpperCase() || 'HDR'})`
+        : sourceHDR ? 'PNG (HDR source; decoded SDR fallback)' : 'SDR Image (PNG)';
       depth = actualDepth || (decodedHDR ? 'Floating-point' : '8-bit Integer');
       break;
     case 'jpg':

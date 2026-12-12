@@ -238,26 +238,31 @@ test('prepared payloads are built and transferred after worker startup', async (
   client.dispose();
 });
 
-test('compressed image decodes reserve their output budget before reading input', async () => {
+test('a queued decode waits without reserving memory or reading its input', async () => {
   const reserve = 64 * 1024 * 1024;
   const { client, workers } = makeClient({
     maxJobBytes: reserve,
     maxInFlightBytes: reserve,
     decodeReserveBytes: reserve
   });
-  const first = client.decodeImage(new Blob([new Uint8Array([1, 2, 3])], { type: 'image/test' }));
+  const file = new Blob([new Uint8Array([1, 2, 3])], { type: 'image/test' });
+  const first = client.decodeImage(file);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(workers[0].messages.length, 1);
   assert.equal(client.stats.inFlightBytes, reserve);
 
-  await assert.rejects(
-    client.decodeImage(new Blob([new Uint8Array([4, 5, 6])], { type: 'image/test' })),
-    ProcessingQueueFullError
-  );
+  assert.equal(workers[0].messages[0].message.payload.file, file, 'send the original Blob to the worker');
+  const second = client.decodeImage(new Blob([new Uint8Array([4, 5, 6])], { type: 'image/test' }));
+  assert.equal(client.stats.queued, 1);
+  assert.equal(client.stats.inFlightBytes, reserve);
 
   workers[0].reply(0, { ok: true, result: { width: 1, height: 1, data: new Float32Array(4) } });
   const decoded = await first;
   assert.equal(decoded.width, 1);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(workers[0].messages.length, 2);
+  workers[0].reply(1, { ok: true, result: { width: 1, height: 1, data: new Float32Array(4) } });
+  await second;
   assert.equal(client.stats.inFlightBytes, 0);
   client.dispose();
 });
@@ -293,6 +298,24 @@ test('stalled worker tasks time out, terminate, and release queue capacity', asy
   await assert.rejects(pending, { code: 'WORKER_TIMEOUT' });
   assert.equal(workers[0].terminated, true);
   assert.equal(client.stats.pending, 0);
+  client.dispose();
+});
+
+test('a stalled worker startup releases its slot and working memory', async () => {
+  const { client, workers } = makeClient({ jobTimeoutMs: 200 });
+  const workerFactory = client.workerFactory;
+  client.workerFactory = () => new Promise(() => {});
+  const pending = client.runPrepared('stalled startup', 64, () => {
+    assert.fail('startup never completed, so preparation must not run');
+  }, { workingBytes: 128 });
+  assert.equal(client.stats.inFlightBytes, 128);
+  client.workerFactory = workerFactory;
+  const replacement = client.run('replacement', {});
+  await assert.rejects(pending, { code: 'WORKER_TIMEOUT' });
+  await new Promise((resolve) => setImmediate(resolve));
+  workers[0].reply(0, { ok: true, result: 'success' });
+  assert.equal(await replacement, 'success');
+  assert.equal(client.stats.inFlightBytes, 0);
   client.dispose();
 });
 

@@ -9,7 +9,7 @@ Lumina HDR is a feature-rich, client-side web application designed for viewing, 
 ## 🌟 Key Features
 
 ### 1. Interactive Preview & Calibration
-* **Multi-Format Loader:** Drag-and-drop or select HDR files like `.jxr`, `.avif` (such as Steam HDR screenshots), `.exr`, and `.hdr` as well as standard SDR images (`.png`, `.jpg`, `.webp`, `.avif`).
+* **Multi-Format Loader:** Drag and drop JPEG XR, AVIF, OpenEXR, Radiance HDR, and HDR PNG. The viewer also opens standard SDR PNG, JPEG, WebP, and AVIF.
 * **Comparison Slider:** Compare the processed HDR output with standard SDR (clamped) using multiple layout modes:
   * Vertical Split-screen
   * Horizontal Split-screen
@@ -37,9 +37,13 @@ Lumina HDR is a feature-rich, client-side web application designed for viewing, 
 * **Radiance HDR (`.hdr`):** Exports RGBE pixels with three mantissa bytes and a shared exponent; choose original pixels or processed output explicitly.
 * **JPEG & WebP:** Supports standard 8-bit SDR compressed exports with configurable quality.
 
+Lumina reopens PQ, HLG, and Linear HDR PNG at the exported luminance and precision. Tagged Linear PNG and Radiance exports carry Lumina's luminance calibration in the file. Other programs may interpret these two formats using their own reference white. Radiance exports in **Original pixel values** mode keep the source's relative values or absolute scale.
+
 Floating-point JPEG XR is interpreted as scRGB, where 1.0 corresponds to 80 nits. The decoder warns when a file contains an embedded ICC profile or an alpha channel that the current backend cannot decode. JXR images load as opaque with their RGB values preserved. Premultiplied JXR that requires unavailable alpha is rejected.
 
 OpenEXR import converts premultiplied colors to straight alpha. Use the **Flatten** transparency option to include additive EXR color at zero alpha when compositing onto a background.
+
+The Viewer keeps import warnings alongside the image metadata. The Batch Converter shows warnings on each file and allows cancellation between or during worker tasks. Import, export, and Batch conversion also work when WebGL2 preview is unavailable.
 
 ---
 
@@ -54,7 +58,8 @@ Lumina HDR is built as a modern, zero-install client-side web application. It ru
 
 ### Dependency Libraries
 * **[`@jsquash/avif`](https://github.com/jamsinclair/jSquash/tree/main/packages/avif)** (v2.1.1) — WebAssembly AVIF decoding with high-bit-depth samples for PQ/HLG imports. *License: Apache-2.0*
-* **[`parse-exr`](https://github.com/dmnsgn/parse-exr)** (v1.0.2) — Lightweight parser for decoding OpenEXR (`.exr`) image buffers into raw floating-point arrays. *License: MIT*
+* **[`fflate`](https://github.com/101arrowz/fflate)** — ZIP and PXR24 block decompression for the scanline OpenEXR reader. *License: MIT*
+* **[`parse-exr`](https://github.com/dmnsgn/parse-exr)** (v1.0.2) — Backend for tiled images and other supported OpenEXR compression modes. Some combinations of mixed channel widths require ZIP compression. *License: MIT*
 * **[`jpegxr`](https://github.com/brion/jpegxr)** (v0.3.0) — WebAssembly port of the JPEG XR reference library (`jxrlib`), used to decode `.jxr` screenshots (such as those captured by Windows HDR). *License: BSD-3-Clause*
 * **[`vite`](https://github.com/vitejs/vite)** and **[`vite-plugin-singlefile`](https://github.com/richardtallent/vite-plugin-singlefile)** — Development server and standalone HTML build tooling.
 * **[`eslint`](https://github.com/eslint/eslint)** — Static checks for JavaScript source, tests and build scripts.
@@ -93,6 +98,13 @@ Run the same checks used in continuous integration:
 ```bash
 npm run check
 npm run audit
+```
+
+The browser suite uses a temporary Chrome profile. Install Chrome or set `CHROME_BIN` to a Chromium executable, then run:
+
+```bash
+npm run build
+npm run test:browser
 ```
 
 ### Portable HTML build

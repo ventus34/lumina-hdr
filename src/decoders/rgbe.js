@@ -1,6 +1,10 @@
+import { throwIfAborted } from '../services/operations.js';
 import { assertImageBufferBudget } from '../services/image-buffer-budget.js';
+import { ABSOLUTE_LIGHT, RELATIVE_LIGHT, SCRGB_WHITE_NITS } from '../color/luminance.js';
 
 const MAX_FLOAT32 = 3.4028234663852886e38;
+const MAX_RGBE = (255 / 256) * 2 ** 127;
+const REFERENCE_FIELD = 'LUMINA_WHITE_NITS=';
 const RADIANCE_DEFAULT_CHROMATICITIES = {
   redX: 0.640, redY: 0.330,
   greenX: 0.290, greenY: 0.600,
@@ -8,13 +12,6 @@ const RADIANCE_DEFAULT_CHROMATICITIES = {
   whiteX: 1 / 3, whiteY: 1 / 3,
 };
 
-function throwIfAborted(signal) {
-  if (!signal?.aborted) return;
-  if (signal.reason?.name === 'AbortError') throw signal.reason;
-  const error = new Error('The decode was aborted.');
-  error.name = 'AbortError';
-  throw error;
-}
 
 function multiply3(a, b) {
   const out = new Array(9).fill(0);
@@ -116,6 +113,13 @@ export function decodeRGBE(buffer, { signal, maxBytes } = {}) {
     const line = readLine(bytes, state, 'header');
     if (!line.trim()) break;
     if (line.startsWith('FORMAT=')) format = line.slice(7).trim();
+    else if (line.startsWith(REFERENCE_FIELD)) {
+      const value = Number(line.slice(REFERENCE_FIELD.length));
+      if (headerValues.referenceNits !== undefined || !Number.isFinite(value) || value <= 0 || value > 10000) {
+        throw new Error('Invalid or duplicated Radiance reference luminance.');
+      }
+      headerValues.referenceNits = value;
+    }
     else if (line.startsWith('EXPOSURE=')) {
       const value = Number(line.slice(9).trim());
       if (!Number.isFinite(value) || value <= 0) throw new Error('Invalid Radiance EXPOSURE value.');
@@ -145,6 +149,7 @@ export function decodeRGBE(buffer, { signal, maxBytes } = {}) {
   const { exposure, colorCorrection } = headerValues;
   if (!Number.isFinite(exposure) || exposure <= 0) throw new Error('Invalid cumulative Radiance EXPOSURE.');
   const correction = colorCorrection.map((value) => exposure * value);
+  const scale = (headerValues.referenceNits ?? SCRGB_WHITE_NITS) / SCRGB_WHITE_NITS;
   if (!correction.every(Number.isFinite)) throw new Error('Invalid cumulative Radiance color correction.');
   const sourceToRec709 = colorMatrixToRec709(headerValues.primaries);
   const output = new Float32Array(pixels * 4);
@@ -155,7 +160,7 @@ export function decodeRGBE(buffer, { signal, maxBytes } = {}) {
 
   const writePixel = (outer, inner, rByte, gByte, bByte, exponent) => {
     const rgb = rgbeToRgb(rByte, gByte, bByte, exponent).map((value, channel) =>
-      correction[channel] > 0 ? value / correction[channel] : 0
+      correction[channel] > 0 ? value * scale / correction[channel] : 0
     );
     const converted = multiplyVector(sourceToRec709, rgb);
     if (!converted.every((value) => Number.isFinite(value) && Math.abs(value) <= MAX_FLOAT32)) {
@@ -249,12 +254,16 @@ export function decodeRGBE(buffer, { signal, maxBytes } = {}) {
     decodedHDR: true,
     isHDR: true,
     alpha: 'opaque',
-    luminanceUnit: 'relative',
+    luminanceUnit: headerValues.referenceNits === undefined ? RELATIVE_LIGHT : ABSOLUTE_LIGHT,
+    sourceColor: { transfer: 'linear', referenceNits: headerValues.referenceNits },
     warnings: correction.includes(0) ? ['Radiance COLORCORR masks a channel. Its original values are unavailable.'] : [],
   };
 }
 
 function floatToRgbe(r, g, b) {
+  r = Math.min(MAX_RGBE, Math.max(r, 0));
+  g = Math.min(MAX_RGBE, Math.max(g, 0));
+  b = Math.min(MAX_RGBE, Math.max(b, 0));
   const maxVal = Math.max(r, g, b);
   if (maxVal < 1e-32) return [0, 0, 0, 0];
   let exp = Math.ceil(Math.log2(maxVal));
@@ -278,20 +287,27 @@ function floatToRgbe(r, g, b) {
 }
 
 /** Encode float RGBA as uncompressed Radiance RGBE. */
-export function encodeRGBE(width, height, rgbaData) {
-  const header = `#?RADIANCE\nFORMAT=32-bit_rle_rgbe\nPRIMARIES=0.64 0.33 0.30 0.60 0.15 0.06 0.3127 0.329\n\n-Y ${height} +X ${width}\n`;
-  const headerBytes = new TextEncoder().encode(header);
-  const pixelBytes = new Uint8Array(width * height * 4);
-  let offset = 0;
-  for (let i = 0; i < width * height; i++) {
-    const [r, g, b, exponent] = floatToRgbe(rgbaData[i * 4], rgbaData[i * 4 + 1], rgbaData[i * 4 + 2]);
-    pixelBytes[offset++] = r;
-    pixelBytes[offset++] = g;
-    pixelBytes[offset++] = b;
-    pixelBytes[offset++] = exponent;
+export function encodeRGBE(width, height, rgbaData, { referenceNits, readPixel, signal } = {}) {
+  const { pixels } = assertImageBufferBudget(width, height);
+  if (rgbaData.length !== pixels * 4) throw new TypeError('Invalid Radiance RGBA buffer length.');
+  if (referenceNits !== undefined && (!Number.isFinite(referenceNits) || referenceNits <= 0 || referenceNits > 10000)) {
+    throw new RangeError('Invalid Radiance reference luminance.');
   }
-  const result = new Uint8Array(headerBytes.length + pixelBytes.length);
+  const calibration = referenceNits === undefined ? '' : `${REFERENCE_FIELD}${referenceNits}\n`;
+  const header = `#?RADIANCE\nFORMAT=32-bit_rle_rgbe\nPRIMARIES=0.64 0.33 0.30 0.60 0.15 0.06 0.3127 0.329\n${calibration}\n-Y ${height} +X ${width}\n`;
+  const headerBytes = new TextEncoder().encode(header);
+  const result = new Uint8Array(headerBytes.length + pixels * 4);
   result.set(headerBytes, 0);
-  result.set(pixelBytes, headerBytes.length);
+  const pixel = [0, 0, 0, 1];
+  for (let i = 0; i < rgbaData.length; i += 4) {
+    if ((i & 0x3ffff) === 0) throwIfAborted(signal);
+    if (readPixel) readPixel(i, pixel);
+    else {
+      pixel[0] = rgbaData[i];
+      pixel[1] = rgbaData[i + 1];
+      pixel[2] = rgbaData[i + 2];
+    }
+    result.set(floatToRgbe(pixel[0], pixel[1], pixel[2]), headerBytes.length + i);
+  }
   return result;
 }

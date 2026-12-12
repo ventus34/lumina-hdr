@@ -123,7 +123,7 @@ test('Radiance export can apply grading or preserve the original pixels explicit
   assert.equal(image.data[0], 0.5, 'worker export must not detach the preview buffer');
 });
 
-test('RGBE scale uses decoded HDR status when source HDR falls back to relative SDR', async () => {
+test('processed RGBE preserves calibrated nits for relative HDR and decoded SDR', async () => {
   const source = {
     width: 1,
     height: 1,
@@ -134,7 +134,8 @@ test('RGBE scale uses decoded HDR status when source HDR falls back to relative 
   const fallback = decodeRGBE(await (await exportImageBlob({ ...source, decodedHDR: false }, { sdrWhite: 200, autoExposureCorrect: false }, { format: 'hdr' })).arrayBuffer());
   const decoded = decodeRGBE(await (await exportImageBlob({ ...source, decodedHDR: true }, { sdrWhite: 200, autoExposureCorrect: false }, { format: 'hdr' })).arrayBuffer());
   assert.ok(Math.abs(fallback.data[0] - 1.25) < 0.02);
-  assert.ok(Math.abs(decoded.data[0] - 0.5) < 0.01);
+  assert.ok(Math.abs(decoded.data[0] - 1.25) < 0.02);
+  assert.equal(decoded.luminanceUnit, 'scRGB-80-nit');
 });
 
 test('large no-worker exports fail before synchronous main-thread processing', async () => {

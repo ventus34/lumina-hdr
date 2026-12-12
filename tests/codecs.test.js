@@ -434,3 +434,32 @@ test('holdWorkOnAbort waits for native bitmap cleanup before settling its fallba
     else globalThis.createImageBitmap = originalCreateImageBitmap;
   }
 });
+
+test('OpenEXR scanline offsets keep rows and RGB channels correct with an auxiliary UINT', () => {
+  const data = makeExr(['B', 'G', 'ID', 'R'].map(name => ({ name })), [0.25, 0.5, 0, 1, 1, 0.25, 0, 0.5]);
+  data.writeInt32LE(0, data.indexOf('ID\0') + 3);
+  const lineOrder = data.indexOf(Buffer.from('lineOrder\0lineOrder\0')) + Buffer.byteLength('lineOrder\0lineOrder\0') + 4;
+  data[lineOrder] = 1;
+  // Offsets are indexed by Y even when the file stores the two blocks in reverse order.
+  const a = data.length - 48, b = data.length - 24;
+  const first = Buffer.from(data.subarray(a, b));
+  data.copy(data, a, b);
+  data.set(first, b);
+  data.writeBigUInt64LE(BigInt(b), a - 16);
+  data.writeBigUInt64LE(BigInt(a), a - 8);
+  assert.deepEqual([...decodeEXR(data).data], [1, 0.5, 0.25, 1, 0.5, 0.25, 1, 1]);
+});
+
+test('AVIF geometry uses crop, counterclockwise rotation and mirror in that order', () => {
+  const source = {
+    width: 4, height: 2, data: Uint16Array.from(Array.from({ length: 8 }, (_, i) => [32768, 32768, 32768, i * 8192]).flat())
+  };
+  const output = decodeAVIFHighBitImage(source, {
+    sourceHDRKnown: true, transfer: 18, primaries: 9, matrix: 9, warnings: [],
+    rotation: 1, mirror: 1, crop: { width: 2, height: 2, xOffset: 0, yOffset: 0 }
+  });
+  assert.equal(output.width, 2);
+  assert.equal(output.height, 2);
+  const indices = [6, 2, 5, 1];
+  for (let i = 0; i < indices.length; i++) assert.equal(Math.round(output.data[i * 4 + 3] * 8), indices[i]);
+});

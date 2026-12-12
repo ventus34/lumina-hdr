@@ -6,11 +6,14 @@
  * values in [0, 1] and are mapped to the selected SDR white during rendering.
  */
 
-export const SDR_WHITE_NITS = 80;
+import { getReferenceNits, hasAbsoluteLuminance, resolveExposure, SCRGB_WHITE_NITS } from './luminance.js';
+
+export { getReferenceNits };
+export const SDR_WHITE_NITS = SCRGB_WHITE_NITS;
 export const DEFAULT_HLG_PEAK_NITS = 1000;
 export const DEFAULT_HLG_SYSTEM_GAMMA = 1.2;
 
-const LUMA_709 = [0.2126, 0.7152, 0.0722];
+export const LUMA_709 = Object.freeze([0.2126, 0.7152, 0.0722]);
 const PRIMARIES_TO_XYZ = {
   rec709: [
     0.4123907993, 0.3575843394, 0.1804807884,
@@ -209,16 +212,40 @@ function multiply3(m, rgb) {
   ];
 }
 
-/** Convert linear RGB between Rec.709, Rec.2020 and Display-P3 primaries. */
-export function convertPrimaries(rgb, from = 'rec709', to = 'rec709') {
+const transforms = new Map();
+const IDENTITY_MATRIX = Object.freeze([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+
+export function primariesMatrix(from = 'rec709', to = 'rec709') {
   const source = String(from).toLowerCase().replace(/[-_]/g, '');
   const destination = String(to).toLowerCase().replace(/[-_]/g, '');
   const aliases = { '709': 'rec709', bt709: 'rec709', rec709: 'rec709', '2020': 'rec2020', bt2020: 'rec2020', rec2020: 'rec2020', p3: 'displayP3', displayp3: 'displayP3', dcip3: 'displayP3' };
   const fromKey = aliases[source] || 'rec709';
   const toKey = aliases[destination] || 'rec709';
-  if (fromKey === toKey) return [...rgb];
-  const xyz = multiply3(PRIMARIES_TO_XYZ[fromKey], rgb);
-  return multiply3(XYZ_TO_PRIMARIES[toKey], xyz);
+  if (fromKey === toKey) return IDENTITY_MATRIX;
+  const key = `${fromKey}:${toKey}`;
+  if (!transforms.has(key)) {
+    const m = PRIMARIES_TO_XYZ[fromKey];
+    const n = XYZ_TO_PRIMARIES[toKey];
+    const matrix = new Array(9);
+    for (let row = 0; row < 3; row++) {
+      for (let col = 0; col < 3; col++) {
+        matrix[row * 3 + col] = n[row * 3] * m[col] + n[row * 3 + 1] * m[3 + col] + n[row * 3 + 2] * m[6 + col];
+      }
+    }
+    transforms.set(key, Object.freeze(matrix));
+  }
+  return transforms.get(key);
+}
+
+/** Convert linear RGB between Rec.709, Rec.2020 and Display-P3 primaries. */
+export function convertPrimaries(rgb, from, to) {
+  const matrix = primariesMatrix(from, to);
+  return matrix === IDENTITY_MATRIX ? [...rgb] : multiply3(matrix, rgb);
+}
+
+export function createPrimariesTransform(from, to) {
+  const matrix = primariesMatrix(from, to);
+  return matrix === IDENTITY_MATRIX ? (rgb) => rgb : (rgb) => multiply3(matrix, rgb);
 }
 
 export function luminance709(rgb) {
@@ -228,8 +255,7 @@ export function luminance709(rgb) {
 /** Apply the shared linear-light exposure and color-grading stage. */
 export function applyGrade(rgb, options = {}) {
   let [r, g, b] = rgb;
-  const absoluteSource = options.luminanceUnit === 'scRGB-80-nit';
-  const sourceHDR = (options.decodedHDR ?? options.sourceHDR) === true || absoluteSource;
+  const sourceHDR = (options.decodedHDR ?? options.sourceHDR) === true || hasAbsoluteLuminance(options);
   const sdrBoost = options.sdrBoost ?? 1;
   const smartUpmix = !sourceHDR && Boolean(options.smartUpmix);
 
@@ -245,12 +271,7 @@ export function applyGrade(rgb, options = {}) {
     r *= sdrBoost; g *= sdrBoost; b *= sdrBoost;
   }
 
-  const sdrWhite = options.sdrWhite || 200;
-  let exposure = options.exposure || 0;
-  if (options.autoExposureCorrect && !absoluteSource && !options.exposureResolved) {
-    exposure += Math.log2(SDR_WHITE_NITS / sdrWhite);
-  }
-  const expFactor = Math.pow(2, exposure);
+  const expFactor = options.exposureFactor ?? Math.pow(2, resolveExposure(options));
   r *= expFactor; g *= expFactor; b *= expFactor;
 
   const temp = options.temp || 0;
@@ -350,17 +371,33 @@ export function encodeSdrChannel(value, gamma = 2.2) {
   return Math.pow(Math.max(0, encoded), 2.2 / Math.max(0.01, gamma));
 }
 
-export function getReferenceNits(options = {}) {
-  if (options.luminanceUnit === 'scRGB-80-nit') return SDR_WHITE_NITS;
-  // Auto exposure maps relative inputs to 80 nits in applyGrade; retaining the
-  // selected white here keeps the output scale and tone-map white consistent.
-  return options.sdrWhite || 200;
+export function resolveToneMapWhite(options) {
+  return Math.max(0.01, options.targetPeak
+    ? options.targetPeak / getReferenceNits(options)
+    : (options.toneMapWhite || 1000 / getReferenceNits(options)));
+}
+
+export function resolveImageOptions(image, options = {}) {
+  const sourceHDR = image?.sourceHDR ?? options.sourceHDR;
+  const resolved = {
+    ...options,
+    sourceHDR,
+    decodedHDR: image?.decodedHDR ?? options.decodedHDR ?? sourceHDR,
+    luminanceUnit: image?.luminanceUnit ?? options.luminanceUnit
+  };
+  if (resolved.decodedHDR || hasAbsoluteLuminance(resolved)) {
+    resolved.sdrBoost = 1;
+    resolved.smartUpmix = false;
+  }
+  return resolved;
 }
 
 export function toneMapLinearRgb(rgb, options = {}) {
-  const graded = applyGrade(rgb, options);
-  const referenceNits = getReferenceNits(options);
-  const white = options.targetPeak ? options.targetPeak / referenceNits : (options.toneMapWhite || 1000 / referenceNits);
+  return mapGradedToSdr(applyGrade(rgb, options), options);
+}
+
+export function mapGradedToSdr(graded, options = {}) {
+  const white = options.resolvedToneMapWhite ?? resolveToneMapWhite(options);
   const mapped = toneMapRgb(graded, options.toneMapper ?? 'aces', white);
   const contrast = options.contrast ?? 1;
   return mapped.map((v) => Math.pow(Math.max(v, 0), contrast));
@@ -371,7 +408,7 @@ export function renderSdrRgb(rgb, options = {}) {
   return toneMapLinearRgb(rgb, options).map((v) => encodeSdrChannel(v, options.gamma ?? 2.2));
 }
 
-function normalizeBackground(backgroundColor = [1, 1, 1]) {
+export function normalizeBackground(backgroundColor = [1, 1, 1]) {
   if (Array.isArray(backgroundColor)) return backgroundColor.slice(0, 3);
   if (typeof backgroundColor === 'string' && /^#[\da-f]{6}$/i.test(backgroundColor)) {
     const vals = [1, 3, 5].map((i) => parseInt(backgroundColor.slice(i, i + 2), 16) / 255);
@@ -380,31 +417,46 @@ function normalizeBackground(backgroundColor = [1, 1, 1]) {
   return [1, 1, 1];
 }
 
+export function createPixelProcessor(image, options, { mode = 'hdr', alphaMode = 'preserve', backgroundColor = '#ffffff', pixelMode = 'processed' } = {}) {
+  if (!['preserve', 'flatten', 'opaque'].includes(alphaMode)) throw new TypeError(`Unknown alpha mode: ${alphaMode}`);
+  const resolved = resolveImageOptions(image, options);
+  resolved.exposureFactor = 2 ** resolveExposure(resolved);
+  resolved.resolvedToneMapWhite = resolveToneMapWhite(resolved);
+  const { data } = image;
+  const background = normalizeBackground(backgroundColor);
+  const grade = mode === 'sdr' ? toneMapLinearRgb : applyGrade;
+
+  return (i, out) => {
+    let rgb = [data[i], data[i + 1], data[i + 2]];
+    if (pixelMode !== 'original') rgb = grade(rgb, resolved);
+    let alpha = Number.isFinite(data[i + 3]) ? Math.min(1, Math.max(0, data[i + 3])) : 1;
+    if (alphaMode === 'flatten') {
+      const colorWeight = alpha === 0 && image.hasZeroAlphaEmission && (data[i] || data[i + 1] || data[i + 2]) ? 1 : alpha;
+      for (let channel = 0; channel < 3; channel++) {
+        rgb[channel] = rgb[channel] * colorWeight + background[channel] * (1 - alpha);
+      }
+      alpha = 1;
+    } else if (alphaMode === 'opaque') {
+      alpha = 1;
+    }
+    out[0] = rgb[0];
+    out[1] = rgb[1];
+    out[2] = rgb[2];
+    out[3] = alpha;
+    return out;
+  };
+}
+
 /** Process all pixels; result remains linear RGB with straight alpha. */
-export function processImagePixels(image, options = {}, { mode = 'hdr', alphaMode = 'preserve', backgroundColor = '#ffffff', pixelMode = 'processed' } = {}) {
+export function processImagePixels(image, options = {}, pixelOptions) {
   const { width, height, data } = image || {};
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) throw new TypeError('Image width and height must be positive integers.');
   if (!data || data.length !== width * height * 4) throw new TypeError('Image data must contain exactly width × height × 4 RGBA values.');
   const out = new Float32Array(data.length);
-  const isOriginal = pixelMode === 'original';
-  const alphaPolicy = alphaMode || 'preserve';
-  const background = normalizeBackground(backgroundColor);
-  const sdrMode = mode === 'sdr';
+  const process = createPixelProcessor(image, options, pixelOptions);
+  const pixel = new Float64Array(4);
   for (let i = 0; i < data.length; i += 4) {
-    let rgb = [data[i], data[i + 1], data[i + 2]];
-    if (!isOriginal) rgb = sdrMode ? toneMapLinearRgb(rgb, options) : applyGrade(rgb, options);
-    let alpha = Number.isFinite(data[i + 3]) ? Math.min(1, Math.max(0, data[i + 3])) : 1;
-    if (alphaPolicy === 'flatten') {
-      const emitsLight = alpha === 0 && image.hasZeroAlphaEmission && (data[i] !== 0 || data[i + 1] !== 0 || data[i + 2] !== 0);
-      const colorWeight = emitsLight ? 1 : alpha;
-      rgb = rgb.map((v, c) => v * colorWeight + background[c] * (1 - alpha));
-      alpha = 1;
-    } else if (alphaPolicy === 'opaque') {
-      alpha = 1;
-    } else if (alphaPolicy !== 'preserve') {
-      throw new TypeError(`Unknown alpha mode: ${alphaPolicy}`);
-    }
-    out[i] = rgb[0]; out[i + 1] = rgb[1]; out[i + 2] = rgb[2]; out[i + 3] = alpha;
+    out.set(process(i, pixel), i);
   }
   return out;
 }

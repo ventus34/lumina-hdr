@@ -18,3 +18,8 @@ These fixtures are project-authored test data distributed under the repository's
 with `-color_trc arib-std-b67` instead of PQ. At a fixed 1000 cd/m² display peak,
 the reference HLG system gamma is 1.2; the expected neutral display luminance
 is `1000 * inverseOETF(512/1023)^1.2`, with zero reference black lift.
+
+`hlg-portrait.avif` uses FFmpeg's 128 × 64 gray test pattern encoded as 10-bit AV1.
+The primary item's associated `nclx` description specifies BT.2020 HLG. Its
+`irot` property rotates the image by 90 degrees counterclockwise, so the
+display dimensions are 64 × 128.

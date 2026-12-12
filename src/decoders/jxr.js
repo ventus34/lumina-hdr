@@ -1,5 +1,7 @@
+import { throwIfAborted } from '../services/operations.js';
 import jpegxr from 'jpegxr';
 import { assertImageBufferBudget } from '../services/image-buffer-budget.js';
+import { decodeHalf } from './half-float.js';
 
 let codecPromise = null;
 
@@ -15,30 +17,11 @@ function getCodec() {
   return codecPromise;
 }
 
-function abortError() {
-  if (typeof DOMException === 'function') return new DOMException('The decode was aborted.', 'AbortError');
-  const error = new Error('The decode was aborted.');
-  error.name = 'AbortError';
-  return error;
-}
-
-function throwIfAborted(signal) {
-  if (signal?.aborted) throw signal.reason?.name === 'AbortError' ? signal.reason : abortError();
-}
 
 function srgbEotf(value, maxValue) {
   const x = value / maxValue;
   if (x <= 0.04045) return x / 12.92;
   return Math.pow((x + 0.055) / 1.055, 2.4);
-}
-
-function decodeHalf(value) {
-  const sign = value & 0x8000 ? -1 : 1;
-  const exponent = (value >> 10) & 0x1f;
-  const fraction = value & 0x03ff;
-  if (exponent === 0) return sign * 2 ** -14 * (fraction / 1024);
-  if (exponent === 0x1f) return fraction === 0 ? sign * Infinity : NaN;
-  return sign * 2 ** (exponent - 15) * (1 + fraction / 1024);
 }
 
 function preflightJxr(bytes, maxBytes) {
@@ -199,6 +182,8 @@ export function decodeJXRImage(image, { signal, maxBytes, hasEmbeddedProfile = f
     isHDR: sourceHDR,
     alpha: readAlpha ? 'straight' : 'opaque',
     sourceAlphaDecoded: !hasAlpha || alphaDecoded,
+    bitDepth: parseInt(bitDepth, 10),
+    sampleType: depthInfo.float ? 'float' : 'integer',
     luminanceUnit: sourceHDR ? 'scRGB-80-nit' : 'relative',
     sourceColorAssumption,
     warnings,

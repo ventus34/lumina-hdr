@@ -6,6 +6,7 @@ import { viteSingleFile } from 'vite-plugin-singlefile';
 const dependencyLicenses = [
   ['@jsquash/avif', 'LICENSE'],
   ['wasm-feature-detect', 'LICENSE'],
+  ['fflate', 'LICENSE'],
   ['jpegxr', 'license.md'],
   ['parse-exr', 'LICENSE.md']
 ].map(([name, file]) => `${name}\n${readFileSync(resolve('node_modules', name, file), 'utf8')}`).join('\n\n');

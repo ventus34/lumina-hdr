@@ -65,7 +65,7 @@
             <p>Drag and drop files/folder here or click</p>
             <span>Supported: JXR, EXR, HDR, AVIF, PNG, JPG, WebP</span>
           </div>
-          <input type="file" id="file-input" accept=".jxr,.wdp,.exr,.hdr,.avif,.png,.jpg,.jpeg,.webp" multiple style="display: none;" />
+          <input type="file" id="file-input" accept=".jxr,.wdp,.hdp,.exr,.hdr,.rgbe,.avif,.avifs,.png,.jpg,.jpeg,.webp" multiple style="display: none;" />
           <input type="file" id="folder-input" webkitdirectory directory multiple style="display: none;" />
           <div class="upload-actions-grid" style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px;">
             <button id="btn-select-files" class="btn btn-secondary" style="font-size: 11px; padding: 6px 8px; justify-content: center; width: 100%;">
@@ -121,6 +121,7 @@
             <div class="meta-label">Peak Brightness:</div>
             <div id="meta-peak-nits" class="meta-value">-</div>
           </div>
+          <p id="meta-warnings" class="image-warnings" role="status" hidden></p>
         </section>
 
         <!-- Presets & Profiles -->
@@ -550,6 +551,7 @@
 
         <div id="canvas-container" class="canvas-wrapper">
           <canvas id="hdr-canvas" role="img" aria-label="Image preview. Use the viewer controls to zoom, move the image, or adjust the comparison divider." aria-describedby="canvas-keyboard-help" tabindex="0"></canvas>
+          <p id="renderer-status" class="renderer-status" role="status" hidden></p>
           <details id="viewer-accessible-controls" class="viewer-accessible-controls">
             <summary>Viewer controls</summary>
             <div class="viewer-controls-body" role="group" aria-label="Image preview controls">
@@ -762,7 +764,7 @@
               Select Folder
             </button>
           </div>
-          <input type="file" id="batch-file-input" accept=".jxr,.wdp,.exr,.hdr,.avif,.png,.jpg,.jpeg,.webp" multiple style="display: none;" />
+          <input type="file" id="batch-file-input" accept=".jxr,.wdp,.hdp,.exr,.hdr,.rgbe,.avif,.avifs,.png,.jpg,.jpeg,.webp" multiple style="display: none;" />
           <input type="file" id="batch-folder-input" webkitdirectory directory multiple style="display: none;" />
         </div>
 
@@ -780,6 +782,10 @@
             
             <div style="width: 100%; height: 6px; background: rgba(255,255,255,0.05); border-radius: 3px; overflow: hidden;">
               <div id="batch-progress-bar" style="width: 0%; height: 100%; background: linear-gradient(90deg, var(--accent-purple) 0%, var(--accent-cyan) 100%); border-radius: 3px; transition: width 0.2s ease;"></div>
+            </div>
+            <div class="batch-add-actions">
+              <button id="btn-batch-add-files" class="btn btn-secondary" type="button">Add Files</button>
+              <button id="btn-batch-add-folder" class="btn btn-secondary" type="button">Add Folder</button>
             </div>
           </div>
 

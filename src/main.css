@@ -1863,3 +1863,70 @@ canvas:focus-visible {
   outline-offset: 3px;
   box-shadow: 0 0 0 4px rgba(0, 242, 254, 0.22);
 }
+
+.image-warnings {
+  margin-top: 12px;
+  color: var(--accent-orange);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.renderer-status {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: min(320px, 85%);
+  transform: translate(-50%, -50%);
+  z-index: 3;
+  color: var(--text-primary);
+  background: #141622;
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  padding: 14px;
+  text-align: center;
+}
+
+.gallery-thumb-item {
+  color: inherit;
+  font: inherit;
+}
+
+.gallery-thumb-item.failed {
+  border-color: #ef4444;
+}
+
+.gallery-thumb-item[aria-busy="true"] {
+  opacity: 0.65;
+}
+
+.batch-add-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.batch-row-secondary {
+  color: var(--text-secondary);
+}
+
+.batch-row-name {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.batch-row-detail {
+  display: block;
+  margin-top: 6px;
+  color: var(--text-secondary);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.batch-row-detail[hidden] {
+  display: none;
+}
+
+.badge-warning {
+  color: var(--accent-orange);
+  background: rgba(245, 158, 11, 0.14);
+}

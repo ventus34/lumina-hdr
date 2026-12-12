@@ -1,9 +1,11 @@
+import { abortError } from './operations.js';
+
 const DEFAULTS = Object.freeze({
   maxPendingJobs: 8,
   maxWorkers: 2,
   jobTimeoutMs: 300_000,
   maxJobBytes: 512 * 1024 * 1024,
-  maxInFlightBytes: 768 * 1024 * 1024
+  maxInFlightBytes: 1152 * 1024 * 1024
 });
 
 export class ProcessingError extends Error {
@@ -28,18 +30,6 @@ export class ProcessingUnavailableError extends ProcessingError {
     super(message, { code: 'WORKER_UNAVAILABLE' });
     this.name = 'ProcessingUnavailableError';
   }
-}
-
-function abortError(reason) {
-  if (reason instanceof Error && reason.name === 'AbortError') return reason;
-  const message = reason instanceof Error
-    ? reason.message
-    : typeof reason === 'string'
-      ? reason
-      : 'The operation was aborted.';
-  const error = new Error(message, reason instanceof Error ? { cause: reason } : undefined);
-  error.name = 'AbortError';
-  return error;
 }
 
 function isAbortSignal(signal) {
@@ -116,6 +106,7 @@ export class ProcessingClient {
     this.queue = [];
     this.slots = [];
     this.pendingCount = 0;
+    this.queuedPayloadBytes = 0;
     this.inFlightBytes = 0;
     this.nextId = 1;
     this.disposed = false;
@@ -134,41 +125,54 @@ export class ProcessingClient {
 
   run(task, payload, { signal, transfer = [], fallback } = {}) {
     const bytes = estimateBytes(payload);
-    return this.#enqueue(task, bytes, async () => ({ payload, transfer }), { signal, fallback });
+    return this.#enqueue(task, bytes, () => ({ payload, transfer }), { signal, fallback, retainedBytes: bytes });
   }
 
   /**
    * Run work whose payload must be prepared only after worker startup succeeds.
-   * `estimatedBytes` reserves queue and transfer capacity before `prepare`
-   * allocates copies such as a transferable full-frame image buffer.
+   * Transfer and working memory are reserved on dispatch, before `prepare`
+   * allocates copies. Queued work holds its place without reserving that memory.
    */
-  runPrepared(task, estimatedBytes, prepare, { signal, fallback } = {}) {
+  runPrepared(task, estimatedBytes, prepare, { signal, fallback, workingBytes = estimatedBytes } = {}) {
     if (typeof prepare !== 'function') return Promise.reject(new TypeError('prepare must be a function.'));
-    return this.#enqueue(task, estimatedBytes, prepare, { signal, fallback });
+    return this.#enqueue(task, estimatedBytes, prepare, { signal, fallback, workingBytes });
   }
 
   /** Decode a File/Blob on a worker while preserving its ownership on the main thread. */
   decodeImage(file, { signal } = {}) {
-    if (!file || typeof file.arrayBuffer !== 'function' || !Number.isFinite(file.size)) {
-      return Promise.reject(new TypeError('decodeImage expects a File or Blob.'));
-    }
     const fallback = () => import('./decode-image.js').then(({ decodeImage }) => decodeImage(file, {
       signal,
       maxBytes: this.nativeFallbackMaxBytes,
       holdWorkOnAbort: true
     }));
-    const reservationBytes = Math.max(file.size, this.decodeReserveBytes);
-    return this.#enqueue('decode-image', reservationBytes, async () => {
-      const buffer = await file.arrayBuffer();
-      if (signal?.aborted) throw abortError(signal.reason);
-      return {
-        payload: { buffer, name: file.name || 'image', type: file.type || '' },
-        transfer: [buffer]
-      };
-    }, { signal, fallback, reservationFloor: this.decodeReserveBytes });
+    return this.#submitFile('decode-image', file, {}, { signal, fallback });
   }
 
-  #enqueue(task, bytes, prepare, { signal, fallback, reservationFloor = 0 } = {}) {
+  convertImage(file, options, request, { signal } = {}) {
+    return this.#submitFile('convert-image', file, { options, request }, {
+      signal,
+      fallback({ cause }) {
+        if (cause?.code === 'REQUIRES_MAIN_THREAD') throw cause;
+        throw new ProcessingUnavailableError();
+      }
+    });
+  }
+
+  #submitFile(task, file, payload, { signal, fallback }) {
+    if (!file || typeof file.arrayBuffer !== 'function' || !Number.isFinite(file.size)) {
+      return Promise.reject(new TypeError('Image processing expects a File or Blob.'));
+    }
+    const estimated = Math.max(file.size + Math.ceil(this.decodeReserveBytes * 1.5),
+      task === 'convert-image' ? Math.ceil(this.decodeReserveBytes * 2.1) : 0);
+    // Let large jobs run alone. This is a conservative allowance for codecs
+    // whose native working set cannot be measured from JavaScript.
+    const workingBytes = Math.min(this.maxInFlightBytes, estimated);
+    return this.#enqueue(task, file.size, () => ({
+      payload: { file, ...payload, maxBytes: this.maxJobBytes }
+    }), { signal, fallback, workingBytes, serialDecode: true });
+  }
+
+  #enqueue(task, bytes, prepare, { signal, fallback, workingBytes = bytes, serialDecode = false, retainedBytes = 0 } = {}) {
     if (this.disposed) return Promise.reject(new ProcessingError('Processing client has been disposed.', { code: 'DISPOSED' }));
     if (typeof task !== 'string' || !task) return Promise.reject(new TypeError('A processing task name is required.'));
     if (signal !== undefined && !isAbortSignal(signal)) return Promise.reject(new TypeError('signal must be an AbortSignal.'));
@@ -176,7 +180,10 @@ export class ProcessingClient {
     if (!Number.isFinite(bytes) || bytes < 0 || bytes > this.maxJobBytes) {
       return Promise.reject(new ProcessingError(`Task payload exceeds the ${this.maxJobBytes}-byte processing limit.`, { code: 'PAYLOAD_TOO_LARGE' }));
     }
-    if (this.pendingCount >= this.maxPendingJobs || this.inFlightBytes + bytes > this.maxInFlightBytes) {
+    if (!Number.isFinite(workingBytes) || workingBytes < bytes || workingBytes > this.maxInFlightBytes) {
+      return Promise.reject(new ProcessingError('Task exceeds the working memory allowance.', { code: 'WORKING_MEMORY_LIMIT' }));
+    }
+    if (this.pendingCount >= this.maxPendingJobs || this.queuedPayloadBytes + retainedBytes > this.maxInFlightBytes) {
       return Promise.reject(new ProcessingQueueFullError());
     }
 
@@ -184,8 +191,10 @@ export class ProcessingClient {
       const job = {
         id: this.nextId++,
         task,
-        bytes,
-        reservationFloor,
+        workingBytes,
+        retainedBytes,
+        serialDecode,
+        reservation: 0,
         prepare,
         fallback,
         signal,
@@ -199,7 +208,7 @@ export class ProcessingClient {
         timeoutId: null
       };
       this.pendingCount++;
-      this.inFlightBytes += bytes;
+      this.queuedPayloadBytes += retainedBytes;
       if (signal) {
         job.abortHandler = () => this.#abort(job);
         signal.addEventListener('abort', job.abortHandler, { once: true });
@@ -212,33 +221,42 @@ export class ProcessingClient {
   #pump() {
     if (this.disposed) return;
     while (this.queue.length) {
-      let slot = this.slots.find((candidate) => !candidate.job && !candidate.starting);
+      const decodeInProgress = this.slots.some((candidate) => candidate.job?.serialDecode);
+      const queueIndex = this.queue.findIndex((candidate) => !candidate.serialDecode || !decodeInProgress);
+      if (queueIndex === -1) return;
+      const job = this.queue[queueIndex];
+      if (this.inFlightBytes + job.workingBytes > this.maxInFlightBytes) return;
+      let slot = this.slots.find((candidate) => !candidate.job);
       if (!slot && this.slots.length < this.maxWorkers) {
-        slot = { worker: null, job: null, starting: false };
+        slot = { worker: null, job: null };
         this.slots.push(slot);
       }
       if (!slot) return;
-      const decodeInProgress = this.slots.some((candidate) => candidate.job?.task === 'decode-image');
-      const queueIndex = this.queue.findIndex((candidate) => candidate.task !== 'decode-image' || !decodeInProgress);
-      if (queueIndex === -1) return;
-      const [job] = this.queue.splice(queueIndex, 1);
-      if (job.settled) continue;
+      this.queue.splice(queueIndex, 1);
+      this.queuedPayloadBytes -= job.retainedBytes;
+      job.retainedBytes = 0;
+      job.reservation = job.workingBytes;
+      this.inFlightBytes += job.reservation;
       slot.job = job;
       job.slot = slot;
       job.state = 'starting';
+      job.timeoutId = setTimeout(() => {
+        if (job.settled) return;
+        const error = new ProcessingError(`Processing task exceeded ${this.jobTimeoutMs} ms.`, { code: 'WORKER_TIMEOUT' });
+        this.#terminateSlot(slot);
+        this.#finish(slot, job, false, error);
+      }, this.jobTimeoutMs);
       this.#start(slot, job);
     }
   }
 
   async #start(slot, job) {
-    slot.starting = true;
     try {
       let worker = slot.worker;
       if (!worker) {
         worker = await this.workerFactory();
         if (job.settled || this.disposed || slot.job !== job) {
           worker?.terminate?.();
-          slot.starting = false;
           if (!this.disposed) this.#pump();
           return;
         }
@@ -250,26 +268,14 @@ export class ProcessingClient {
       if (job.settled || this.disposed || slot.job !== job) return;
       const actualBytes = estimateBytes(payload);
       if (actualBytes > this.maxJobBytes) throw new ProcessingError('Prepared task payload exceeds the processing limit.', { code: 'PAYLOAD_TOO_LARGE' });
-      // Decoding can expand a tiny compressed file into hundreds of MiB. Keep
-      // its conservative reservation while the worker/native decoder runs,
-      // even after transferring the much smaller compressed input buffer.
-      const accountedBytes = Math.max(actualBytes, job.reservationFloor);
-      const delta = accountedBytes - job.bytes;
+      const delta = Math.max(0, actualBytes - job.reservation);
       if (this.inFlightBytes + delta > this.maxInFlightBytes) throw new ProcessingQueueFullError();
       this.inFlightBytes += delta;
-      job.bytes = accountedBytes;
+      job.reservation += delta;
       this.#validateTransferList(transfer);
       job.state = 'running';
-      slot.starting = false;
       worker.postMessage({ id: job.id, task: job.task, payload }, transfer);
-      job.timeoutId = setTimeout(() => {
-        if (job.settled || job.state !== 'running') return;
-        const timeoutError = new ProcessingError(`Processing task exceeded ${this.jobTimeoutMs} ms.`, { code: 'WORKER_TIMEOUT' });
-        this.#terminateSlot(slot);
-        this.#finish(slot, job, false, timeoutError);
-      }, this.jobTimeoutMs);
     } catch (error) {
-      slot.starting = false;
       if (job.settled || this.disposed || slot.job !== job) return;
       if (!slot.worker && typeof job.fallback === 'function') {
         this.#runFallback(slot, job, error);
@@ -307,14 +313,6 @@ export class ProcessingClient {
           this.#finish(slot, job, false, new ProcessingError('Worker result exceeds the processing limit.', { code: 'PAYLOAD_TOO_LARGE' }));
           return;
         }
-        const accountedOutputBytes = Math.max(outputBytes, job.reservationFloor);
-        const adjustedBytes = this.inFlightBytes - job.bytes + accountedOutputBytes;
-        if (adjustedBytes > this.maxInFlightBytes) {
-          this.#finish(slot, job, false, new ProcessingQueueFullError());
-          return;
-        }
-        this.inFlightBytes = adjustedBytes;
-        job.bytes = accountedOutputBytes;
         this.#finish(slot, job, true, message.result);
       } else {
         const details = message.error || {};
@@ -352,6 +350,8 @@ export class ProcessingClient {
   }
 
   #runFallback(slot, job, workerError) {
+    if (job.timeoutId !== null) clearTimeout(job.timeoutId);
+    job.timeoutId = null;
     job.state = 'fallback';
     Promise.resolve().then(() => job.fallback({ signal: job.signal, cause: workerError })).then(
       (result) => {
@@ -395,7 +395,6 @@ export class ProcessingClient {
     if (!job || job.released) return;
     if (slot?.job === job) {
       slot.job = null;
-      slot.starting = false;
     }
     job.slot = null;
     this.#release(job);
@@ -410,15 +409,16 @@ export class ProcessingClient {
     if (job.abortHandler) job.signal.removeEventListener('abort', job.abortHandler);
     if (job.timeoutId !== null) clearTimeout(job.timeoutId);
     this.pendingCount = Math.max(0, this.pendingCount - 1);
-    this.inFlightBytes = Math.max(0, this.inFlightBytes - job.bytes);
-    job.bytes = 0;
+    this.inFlightBytes -= job.reservation;
+    this.queuedPayloadBytes -= job.retainedBytes;
+    job.reservation = 0;
+    job.retainedBytes = 0;
   }
 
   #terminateSlot(slot) {
     if (!slot) return;
     slot.worker?.terminate?.();
     slot.worker = null;
-    slot.starting = false;
   }
 
   dispose(reason = 'Processing client has been disposed.') {
