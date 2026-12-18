@@ -1,5 +1,5 @@
 export const DEFAULT_GRADE = Object.freeze({
-  toneMapper: 2,
+  toneMapper: 'auto',
   exposure: 0,
   gamma: 2.2,
   contrast: 1,
@@ -18,15 +18,8 @@ export const DEFAULT_GRADE = Object.freeze({
 export function createAppState() {
   return {
     image: null,
+    files: [],
     grade: { ...DEFAULT_GRADE },
-    view: {
-      previewMode: 'split',
-      activeSplitX: 0.5,
-      activeSplitY: 0.5,
-      blendOpacity: 50,
-      nativeHdr: false,
-      heatmap: false,
-      clippingWarning: false
-    }
+    view: { compare: false, split: 0.5, nativeHdr: false }
   };
 }

@@ -36,20 +36,12 @@ uniform float u_sdr_boost;
 uniform int u_tone_mapper; // 0=Linear, 1=Reinhard, 2=ACES, 3=Hable, 4=Lottes, 5=Uchimura
 uniform float u_tone_map_white;
 
-// Comparison uniforms
-uniform int u_comparison_mode; // 0=Split V, 1=Split H, 2=Side-by-Side, 3=Opacity Blend
-uniform float u_split_x; // [0.0, 1.0]
-uniform float u_split_y; // [0.0, 1.0]
-uniform float u_blend_opacity; // [0.0, 1.0]
+uniform float u_split_x; // 0 = full result, 1 = clamped SDR
 
 // Native HDR uniforms
 uniform int u_native_hdr; // 0 = standard SDR, 1 = native Rec2100 PQ
 uniform float u_sdr_white; // SDR Reference White in nits (e.g., 200)
 uniform float u_input_white; // linear input unit in nits (80 for scRGB, SDR white otherwise)
-
-// Visualizations & Overlays
-uniform int u_heatmap; // 0 = disabled, 1 = enabled
-uniform int u_clipping_warning; // 0 = disabled, 1 = enabled
 
 // Smart SDR-to-HDR upmix
 uniform int u_smart_upmix; // 0 = simple boost, 1 = smart upmix curve
@@ -163,32 +155,13 @@ vec3 Uchimura(vec3 color, float white) {
   return UchimuraOperator(scaledColor, 1.0, 1.0, 0.22, 0.4, 1.33, 0.0);
 }
 
-// Visualizations color ramp mapping
-vec3 getHeatmapColor(float nits) {
-  if (nits < 2.0) {
-    return mix(vec3(0.08, 0.08, 0.12), vec3(0.0, 0.0, 0.8), nits / 2.0);
-  } else if (nits < 80.0) {
-    return mix(vec3(0.0, 0.0, 0.8), vec3(0.0, 0.9, 0.9), (nits - 2.0) / 78.0);
-  } else if (nits < 203.0) {
-    return mix(vec3(0.0, 0.9, 0.9), vec3(0.0, 0.9, 0.0), (nits - 80.0) / 123.0);
-  } else if (nits < 500.0) {
-    return mix(vec3(0.0, 0.9, 0.0), vec3(0.9, 0.9, 0.0), (nits - 203.0) / 297.0);
-  } else if (nits < 1000.0) {
-    return mix(vec3(0.9, 0.9, 0.0), vec3(0.9, 0.0, 0.0), (nits - 500.0) / 500.0);
-  } else if (nits < 2000.0) {
-    return mix(vec3(0.9, 0.0, 0.0), vec3(0.9, 0.0, 0.9), (nits - 1000.0) / 1000.0);
-  } else {
-    return mix(vec3(0.9, 0.0, 0.9), vec3(1.0, 1.0, 1.0), min(1.0, (nits - 2000.0) / 2000.0));
-  }
-}
-
 vec3 computeSDR(vec3 rawColor) {
   vec3 color = clamp(rawColor, 0.0, 1.0);
   return u_native_hdr == 1 ? color * u_sdr_white : color;
 }
 
 // Compute processed HDR path with grading and upmixing
-vec3 computeHDR(vec3 rawColor, out float outNits, out bool outClipping) {
+vec3 computeResult(vec3 rawColor) {
   // 1. Smart SDR-to-HDR upmix or linear boost
   vec3 color = rawColor;
   if (u_smart_upmix == 1) {
@@ -223,14 +196,7 @@ vec3 computeHDR(vec3 rawColor, out float outNits, out bool outClipping) {
   float L_sat = dot(color, LUMA);
   color = mix(vec3(L_sat), color, u_saturation);
 
-  // Save nits before tone mapping
-  float finalLuminance = dot(color, LUMA);
-  outNits = max(finalLuminance, 0.0) * u_input_white;
-
-  // Determine clipping (exceeding tone mapping white limit)
   float whiteVal = max(0.01, u_tone_map_white);
-  outClipping = (color.r > whiteVal || color.g > whiteVal || color.b > whiteVal);
-
   // 4. Tone Mapping & Color Space encoding
   if (u_native_hdr == 1) {
     return color * u_input_white;
@@ -291,54 +257,28 @@ vec4 sampleImage(vec2 uv) {
 
 void main() {
   // 1. Calculate texture coordinates with aspect ratio correction and pan/zoom
-  float effective_canvas_aspect = u_canvas_aspect;
-  vec2 effective_v_uv = v_uv;
-
-  if (u_comparison_mode == 2) { // Side-by-Side layout
-    effective_canvas_aspect = u_canvas_aspect * 0.5;
-    if (v_uv.x < 0.5) {
-      effective_v_uv.x = v_uv.x * 2.0;
-    } else {
-      effective_v_uv.x = (v_uv.x - 0.5) * 2.0;
-    }
-  }
-
   // Scale factor to fit image inside canvas viewport
   vec2 aspect_scale = vec2(1.0);
-  if (effective_canvas_aspect > u_image_aspect) {
-    aspect_scale.x = u_image_aspect / effective_canvas_aspect;
+  if (u_canvas_aspect > u_image_aspect) {
+    aspect_scale.x = u_image_aspect / u_canvas_aspect;
   } else {
-    aspect_scale.y = effective_canvas_aspect / u_image_aspect;
+    aspect_scale.y = u_canvas_aspect / u_image_aspect;
   }
 
   // Adjust center-oriented coordinates
-  vec2 uv = (effective_v_uv - vec2(0.5)) / aspect_scale;
+  vec2 uv = (v_uv - vec2(0.5)) / aspect_scale;
   uv = uv / u_zoom + vec2(0.5) - u_pan;
 
-  // 6. Draw comparison split lines (independent of image bounds)
-  bool isSplitLine = false;
-  if (u_comparison_mode == 0 && u_split_x > 0.0 && u_split_x < 1.0) {
-    isSplitLine = (abs(v_uv.x - u_split_x) < 0.002);
-  } else if (u_comparison_mode == 1 && u_split_y > 0.0 && u_split_y < 1.0) {
-    isSplitLine = (abs(v_uv.y - u_split_y) < 0.002);
-  } else if (u_comparison_mode == 2) {
-    isSplitLine = (abs(v_uv.x - 0.5) < 0.002);
-  }
-
-  if (isSplitLine) {
-    if (u_native_hdr == 1) {
-      vec3 cyanColor = vec3(0.0, 0.9, 1.0) * u_sdr_white;
-      vec3 cyan2020 = RGB709to2020 * cyanColor;
-      fragColor = vec4(linearToPQ(cyan2020), 1.0);
-    } else {
-      fragColor = vec4(0.0, 0.9, 1.0, 1.0); // Vibrant neon cyan line
-    }
+  if (u_split_x > 0.0 && u_split_x < 1.0 && abs(v_uv.x - u_split_x) < fwidth(v_uv.x)) {
+    vec3 divider = vec3(1.0, 0.96, 0.9);
+    if (u_native_hdr == 1) divider = linearToPQ(RGB709to2020 * (srgbToLinear(divider) * u_sdr_white));
+    fragColor = vec4(divider, 1.0);
     return;
   }
 
-  // 2. Draw Checkerboard background if out of bounds
+  // Keep the transparency grid inside the image.
   if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
-    vec3 background = checkerboard();
+    vec3 background = vec3(0.06, 0.064, 0.072);
     if (u_native_hdr == 1) background = linearToPQ(RGB709to2020 * (srgbToLinear(background) * u_sdr_white));
     fragColor = vec4(background, 1.0);
     return;
@@ -348,59 +288,21 @@ void main() {
   vec4 texel = sampleImage(uv);
   vec3 rawColor = texel.rgb;
 
-  // 4. Determine side and process pixel
-  bool isSdrSide = false;
-  if (u_comparison_mode == 0) { // Split vertical
-    isSdrSide = v_uv.x < u_split_x;
-  } else if (u_comparison_mode == 1) { // Split horizontal
-    isSdrSide = v_uv.y < u_split_y;
-  } else if (u_comparison_mode == 2) { // Side-by-Side
-    isSdrSide = v_uv.x < 0.5;
-  }
-
-  vec3 processedColor;
-  float nits = 0.0;
-  bool isClipping = false;
-
-  if (u_comparison_mode == 3) { // Opacity Blend
-    vec3 sdrOut = computeSDR(rawColor);
-    float hdrNits = 0.0;
-    bool hdrClipping = false;
-    vec3 hdrOut = computeHDR(rawColor, hdrNits, hdrClipping);
-
-    processedColor = mix(sdrOut, hdrOut, u_blend_opacity);
-    nits = mix(dot(clamp(rawColor, 0.0, 1.0), LUMA) * u_sdr_white, hdrNits, u_blend_opacity);
-    isClipping = (u_blend_opacity > 0.0 && hdrClipping) ||
-      (u_blend_opacity < 1.0 && any(greaterThan(rawColor, vec3(1.001))));
-  } else {
-    if (isSdrSide) {
-      processedColor = computeSDR(rawColor);
-      nits = dot(clamp(rawColor, 0.0, 1.0), LUMA) * u_sdr_white;
-      isClipping = (rawColor.r > 1.001 || rawColor.g > 1.001 || rawColor.b > 1.001);
-    } else {
-      processedColor = computeHDR(rawColor, nits, isClipping);
-    }
-  }
+  bool referenceSide = v_uv.x < u_split_x;
+  vec3 processedColor = referenceSide ? computeSDR(rawColor) : computeResult(rawColor);
 
   // Composite straight alpha in linear light. EXR can carry additive color
   // at zero alpha, which is kept separate from ordinary transparent pixels.
   vec3 background = srgbToLinear(checkerboard());
   float weight = texel.a;
   if (u_zero_alpha_emission == 1 && texel.a == 0.0 && any(notEqual(rawColor, vec3(0.0)))) weight = 1.0;
-  bool diagnostic = u_heatmap == 1 || (u_clipping_warning == 1 && isClipping);
-  if (diagnostic) {
-    vec3 overlay = u_heatmap == 1 ? getHeatmapColor(nits) : vec3(1.0, 0.0, 0.4);
-    processedColor = srgbToLinear(overlay);
-    if (u_native_hdr == 1) processedColor *= u_sdr_white;
-  }
   if (u_native_hdr == 1) {
     vec3 outputNits = processedColor * weight + background * (1.0 - texel.a) * u_sdr_white;
     fragColor = vec4(linearToPQ(RGB709to2020 * outputNits), 1.0);
   } else {
     vec3 combined = processedColor * weight + background * (1.0 - texel.a);
-    // Keep the checkerboard and diagnostics independent of the gamma control.
-    vec3 encoded = weight == 0.0 ? checkerboard() : diagnostic ? linearToSRGB(combined) : encodeSDR(combined);
-    fragColor = vec4(encoded, 1.0);
+    vec3 encoded = referenceSide ? linearToSRGB(combined) : encodeSDR(combined);
+    fragColor = vec4(weight == 0.0 ? checkerboard() : encoded, 1.0);
   }
 }
 `;

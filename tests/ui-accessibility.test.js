@@ -5,7 +5,7 @@ import {
   createAlphaModeSynchronizer,
   createPixelModeSynchronizer,
   syncCompressionQualityControl,
-} from '../src/ui/accessibility.js';
+} from '../src/ui/export-controls.js';
 
 const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
 const css = await readFile(new URL('../src/main.css', import.meta.url), 'utf8');
@@ -93,7 +93,7 @@ test('original pixel values are available only for Radiance HDR', () => {
   assert.equal(pixelMode.value, 'processed', 'never leave a hidden original-pixel choice active');
 });
 
-test('viewer interactions, tabs, and accordions have keyboard and screen-reader hooks', () => {
+test('viewer interactions and export controls have keyboard and screen-reader hooks', () => {
   const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]);
   const idSet = new Set(ids);
   assert.equal(idSet.size, ids.length, 'static document IDs must be unique');
@@ -102,30 +102,24 @@ test('viewer interactions, tabs, and accordions have keyboard and screen-reader 
       for (const id of reference[1].split(/\s+/)) assert.ok(idSet.has(id), `${attribute} references missing #${id}`);
     }
   }
-  assert.match(html, /role="tablist"/);
-  assert.match(html, /id="btn-tab-viewer"[^>]*role="tab"[^>]*aria-selected="true"/);
-  assert.match(html, /id="view-viewer"[^>]*role="tabpanel"[^>]*aria-hidden="false"/);
-  assert.match(html, /id="hdr-status-header"[^>]*aria-expanded="false"[^>]*aria-controls="hdr-status-content"/);
-  assert.match(html, /id="hdr-instructions-toggle"[^>]*aria-controls="hdr-instructions-content"/);
-  assert.match(html, /<details id="viewer-accessible-controls"[\s\S]*?<summary>Viewer controls<\/summary>/);
-  for (const id of ['a11y-zoom-in', 'a11y-zoom-out', 'a11y-pan-up', 'a11y-pan-down', 'a11y-pan-left', 'a11y-pan-right', 'a11y-split-position']) {
-    assert.match(html, new RegExp(`id="${id}"`));
+  assert.match(html, /<button id="dropzone"/);
+  assert.match(html, /<canvas id="hdr-canvas" tabindex="0"/);
+  assert.match(html, /<dialog id="export-dialog" aria-labelledby="export-progress"/);
+  for (const id of ['compare', 'split-position', 'zoom-in', 'zoom-out', 'btn-reset', 'btn-cancel-export']) {
+    assert.ok(idSet.has(id));
   }
   assert.match(html, /id="toast"[^>]*role="status"[^>]*aria-live="polite"/);
 });
 
-test('export labels describe PNG precision containers and Radiance RGBE accurately', () => {
-  const tenBitOptions = html.match(/<option value="png10[^"]*">([^<]*)<\/option>/g) || [];
-  const twelveBitOptions = html.match(/<option value="png12[^"]*">([^<]*)<\/option>/g) || [];
-  assert.equal(tenBitOptions.length, 8);
-  assert.equal(twelveBitOptions.length, 8);
-  assert.ok(tenBitOptions.every((option) => option.includes('16-bit container')));
-  assert.ok(twelveBitOptions.every((option) => option.includes('16-bit container')));
-  assert.equal((html.match(/Radiance HDR \(RGBE, HDR\)/g) || []).length, 2);
-  assert.doesNotMatch(html, /Radiance HDR[^<]*32-bit Float/);
-  for (const id of ['select-export-alpha-mode', 'batch-select-export-alpha-mode', 'select-export-pixel-mode', 'batch-select-export-pixel-mode']) {
-    assert.match(html, new RegExp(`id="${id}"`));
-  }
+test('one shared export form offers distinct SDR and HDR encodings', () => {
+  const format = html.match(/<select id="select-export-format"[^>]*>([\s\S]*?)<\/select>/);
+  assert.ok(format, 'export format selector');
+  const options = [...format[1].matchAll(/<option value="([^"]+)"/g)].map((match) => match[1]);
+  assert.deepEqual(options, ['png', 'jpeg', 'webp', 'png16sdr', 'png16pq', 'png16hlg', 'png16hdr', 'hdr']);
+  assert.match(format[1], /Radiance HDR \(RGBE\)/);
+  assert.doesNotMatch(html, /batch-select-export|batch-file-input/);
+  assert.match(html, /id="select-export-alpha-mode"/);
+  assert.match(html, /id="select-export-pixel-mode"/);
 });
 
 test('portable styling avoids a font service and supports small screens and reduced motion', () => {
@@ -137,19 +131,19 @@ test('portable styling avoids a font service and supports small screens and redu
 });
 
 test('compression quality slider is shown and labeled for both JPEG and WebP', () => {
-  const group = { style: { display: 'none' } };
+  const group = { hidden: true };
   const label = { textContent: '' };
 
   syncCompressionQualityControl('jpeg', group, label);
-  assert.equal(group.style.display, 'block');
+  assert.equal(group.hidden, false);
   assert.equal(label.textContent, 'JPEG Quality');
 
   syncCompressionQualityControl('webp', group, label);
-  assert.equal(group.style.display, 'block');
+  assert.equal(group.hidden, false);
   assert.equal(label.textContent, 'WebP Quality');
 
   for (const format of ['png', 'png16pq', 'hdr']) {
     syncCompressionQualityControl(format, group, label);
-    assert.equal(group.style.display, 'none');
+    assert.equal(group.hidden, true);
   }
 });

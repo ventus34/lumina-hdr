@@ -6,6 +6,10 @@ export function isSupportedImage(file) {
   return supportedExtensions.has(extension);
 }
 
+export function filenameStem(name) {
+  return name.replace(/\.[^/.]+$/, '');
+}
+
 export async function collectDroppedImages(transfer, { signal } = {}) {
   const entries = Array.from(transfer.items || [], (item) => item.webkitGetAsEntry?.()).filter(Boolean);
   if (!entries.length) return { files: Array.from(transfer.files), truncated: false, skipped: 0 };

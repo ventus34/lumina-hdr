@@ -6,13 +6,14 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { unzipSync } from 'fflate';
 import { createServer } from 'vite';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const portable = join(root, 'dist/index.html');
 const portableHtml = await readFile(portable, 'utf8');
 const source = await readFile(join(root, 'tests/fixtures/pq-gray-768.avif'));
-const appReady = "document.getElementById('meta-name')?.textContent === 'Procedural_Test_HDR.hdr'";
+const appReady = "document.readyState === 'complete' && document.getElementById('slider-exposure') && document.getElementById('workspace').hidden";
 const chromePath = process.env.CHROME_BIN || (process.platform === 'darwin'
   ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
   : 'google-chrome');
@@ -138,6 +139,45 @@ try {
   console.log(await evaluate("document.querySelector('#status').textContent"));
   assert.equal(result, 'pass', await evaluate("Array.from(document.querySelectorAll('.fail'), (entry) => entry.textContent).join('\\n')"));
 
+  async function checkLayout(width, height, stage) {
+    await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }, sessionId);
+    await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+    const pageWidth = await evaluate('document.documentElement.scrollWidth');
+    assert.ok(pageWidth <= width, `${stage} overflows at ${width}px: ${pageWidth}px`);
+    if (stage === 'editor') {
+      const bounds = await evaluate(`(() => {
+        const { top, bottom } = document.getElementById('btn-export').getBoundingClientRect();
+        return { top, bottom, height: innerHeight };
+      })()`);
+      assert.ok(bounds.top >= 0 && bounds.bottom <= bounds.height, `Download button is clipped at ${width} × ${height}`);
+    }
+  }
+
+  await navigate(origin);
+  await waitFor(appReady);
+  await checkLayout(1280, 800, 'welcome');
+  await checkLayout(360, 780, 'welcome');
+  const example = await evaluate('Array.from(document.querySelectorAll("#select-example-scene option")).find(o => o.value.endsWith(".jxr"))?.value');
+  if (example) {
+    await evaluate(`(() => {
+      const select = document.getElementById('select-example-scene');
+      select.value = ${JSON.stringify(example)};
+      select.dispatchEvent(new Event('change'));
+    })()`);
+    await waitFor(`document.getElementById('meta-name').textContent === ${JSON.stringify(example)}`);
+    console.log('Opened a JPEG XR example.');
+  } else await importFixture();
+  await checkLayout(360, 780, 'editor');
+  await checkLayout(1280, 800, 'editor');
+  await evaluate(`(() => {
+    document.getElementById('advanced-grade').open = true;
+    const scroll = document.getElementById('settings-scroll');
+    scroll.scrollTop = scroll.scrollHeight;
+  })()`);
+  await checkLayout(1024, 640, 'editor');
+  await call('Emulation.clearDeviceMetricsOverride', {}, sessionId);
+  console.log('Desktop and mobile layouts fit their viewport.');
+
   await navigate(pathToFileURL(portable).href);
   await waitFor(appReady);
   await importFixture();
@@ -158,30 +198,35 @@ try {
   await navigate(`${origin}/__test__/no-webgl`);
   await waitFor("document.getElementById('renderer-status')?.textContent.includes('WebGL 2 is unavailable')");
   await importFixture();
-  const batch = await evaluate(`(async () => {
-    document.getElementById('btn-tab-batch').click();
-    const prefix = 'batch-';
-    const input = document.getElementById(prefix + 'file-input');
-    const format = document.getElementById(prefix + 'select-export-format');
+  const downloadPath = join(profile, 'downloads');
+  await call('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
+  await evaluate(`(() => {
+    const input = document.getElementById('file-input');
+    const format = document.getElementById('select-export-format');
     format.value = 'png16pq';
     format.dispatchEvent(new Event('change'));
     const transfer = new DataTransfer();
     transfer.items.add(new File([Uint8Array.fromBase64(${JSON.stringify(source.toString('base64'))})], 'batch.avif', { type: 'image/avif' }));
+    transfer.items.add(new File([transfer.files[0]], 'second.avif', { type: 'image/avif' }));
     input.files = transfer.files;
     input.dispatchEvent(new Event('change', { bubbles: true }));
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => resolve('timed out'), 6000);
-      document.addEventListener('click', event => {
-        if (!event.target.download) return;
-        event.preventDefault();
-        clearTimeout(timer);
-        resolve(event.target.download);
-      }, true);
-      document.getElementById('btn-batch-start').click();
-    });
   })()`);
-  assert.equal(batch, 'batch_converted.png');
-  console.log('Viewer import and Batch conversion work without WebGL2.');
+  await waitFor("!document.getElementById('export').inert && !document.getElementById('btn-batch-start').hidden");
+  await evaluate("document.getElementById('btn-batch-start').click()");
+  const deadline = performance.now() + 10_000;
+  let downloaded;
+  while (performance.now() < deadline) {
+    try {
+      downloaded = await readFile(join(downloadPath, 'Lumina.zip'));
+      break;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      await delay(50);
+    }
+  }
+  assert.ok(downloaded, 'Chrome did not download the archive');
+  assert.deepEqual(Object.keys(unzipSync(downloaded)), ['batch.png', 'second.png']);
+  console.log('Import and an actual ZIP download work without WebGL2.');
   assert.deepEqual(errors, [], 'Uncaught browser errors');
 } finally {
   if (!closed) {

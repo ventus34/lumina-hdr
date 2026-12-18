@@ -385,6 +385,8 @@ export function resolveImageOptions(image, options = {}) {
     decodedHDR: image?.decodedHDR ?? options.decodedHDR ?? sourceHDR,
     luminanceUnit: image?.luminanceUnit ?? options.luminanceUnit
   };
+  // Resolve per decoded frame so mixed batches use the same curve as the preview.
+  if (resolved.toneMapper === 'auto') resolved.toneMapper = resolved.decodedHDR ? 2 : 0;
   if (resolved.decodedHDR || hasAbsoluteLuminance(resolved)) {
     resolved.sdrBoost = 1;
     resolved.smartUpmix = false;

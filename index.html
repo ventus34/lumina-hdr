@@ -1,822 +1,188 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Lumina HDR - HDR Screenshot Preview & Conversion</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2300f2fe' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='24' height='24' rx='5' fill='%230d1117' stroke='none'/%3E%3Cpath d='M12 3v2M12 19v2M5.64 5.64l1.41 1.41M16.95 16.95l1.41 1.41M3 12h2M19 12h2M7.05 16.95l-1.41 1.41M18.36 5.64l-1.41 1.41'/%3E%3Ccircle cx='12' cy='12' r='3.5' fill='%2300f2fe' fill-opacity='0.25'/%3E%3C/svg%3E" />
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lumina HDR — Image converter</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23ffb36b'/%3E%3Cpath d='M16 1a15 15 0 0 0 0 30Z' fill='%23764935'/%3E%3C/svg%3E">
 </head>
 <body>
-
-  <!-- Header -->
   <header>
-    <div class="brand">
-      <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#00f2fe" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
-        <circle cx="12" cy="12" r="4" fill="rgba(0, 242, 254, 0.2)"/>
-      </svg>
-      <h1>LUMINA HDR</h1>
-      <span>v1.0.0</span>
+    <h1><svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true">
+      <circle cx="16" cy="16" r="14" fill="#ffb36b"/><path d="M16 2a14 14 0 0 0 0 28Z" fill="#864e36"/>
+      <path d="M16 2v28" stroke="#181818" stroke-width="2"/>
+    </svg>Lumina <span>HDR</span></h1>
+    <div id="open-actions">
+      <button id="btn-select-folder">Open folder</button>
+      <button id="btn-select-files">Open images</button>
     </div>
-
-    <!-- Header Navigation Tabs -->
-    <nav class="header-nav" role="tablist" aria-label="Application views" aria-orientation="horizontal">
-      <button id="btn-tab-viewer" class="tab-btn active" type="button" role="tab" aria-selected="true" aria-controls="view-viewer" tabindex="0">
-        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 6px;"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
-        Interactive Viewer
-      </button>
-      <button id="btn-tab-batch" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="view-batch" tabindex="-1">
-        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 6px;"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7"/></svg>
-        Batch Converter
-      </button>
-    </nav>
-
-    <div class="header-actions">
-      <select id="select-synthetic-pattern" class="select-synthetic" aria-label="Synthetic image pattern">
-        <option value="cosmic">Cosmic HDR Scene (Default)</option>
-        <option value="macbeth">Macbeth & Calibration Grids</option>
-        <option value="landscape">Sunset Mountain Landscape</option>
-        <option value="neon">Neon Cyberpunk Cityscape</option>
-        <option value="radial">Siemens Star & Zone Plate</option>
-      </select>
-      <button id="btn-synthetic" class="btn btn-accent">
-        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.912 5.886L5 9l4.886 1.912L12 17l1.912-6.088L19 9l-5.088-1.912Z"/><path d="M5 3v4M3 5h4M19 17v4M17 19h4"/></svg>
-        Generate
-      </button>
-    </div>
+    <input type="file" id="file-input" accept=".jxr,.wdp,.hdp,.exr,.hdr,.rgbe,.avif,.avifs,.png,.jpg,.jpeg,.webp" multiple hidden>
+    <input type="file" id="folder-input" webkitdirectory multiple hidden>
   </header>
-
-  <!-- Main App Panel -->
   <main>
-    
-    <!-- VIEW 1: INTERACTIVE PREVIEW -->
-    <div id="view-viewer" class="panel-view active" role="tabpanel" aria-labelledby="btn-tab-viewer" aria-hidden="false" tabindex="0">
-      
-      <!-- Side Control Panel -->
-      <aside class="sidebar">
-        
-        <!-- File Upload -->
-        <section class="control-section">
-          <h2>Source File</h2>
-          <div id="dropzone" class="file-dropzone" role="button" tabindex="0" aria-label="Choose or drop image files" aria-controls="file-input">
-            <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/>
-            </svg>
-            <p>Drag and drop files/folder here or click</p>
-            <span>Supported: JXR, EXR, HDR, AVIF, PNG, JPG, WebP</span>
-          </div>
-          <input type="file" id="file-input" accept=".jxr,.wdp,.hdp,.exr,.hdr,.rgbe,.avif,.avifs,.png,.jpg,.jpeg,.webp" multiple style="display: none;" />
-          <input type="file" id="folder-input" webkitdirectory directory multiple style="display: none;" />
-          <div class="upload-actions-grid" style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px;">
-            <button id="btn-select-files" class="btn btn-secondary" style="font-size: 11px; padding: 6px 8px; justify-content: center; width: 100%;">
-              <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 4px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>
-              Load Files
-            </button>
-            <button id="btn-select-folder" class="btn btn-secondary" style="font-size: 11px; padding: 6px 8px; justify-content: center; width: 100%;">
-              <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 4px;"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-              Load Folder
-            </button>
-          </div>
-          <button id="btn-toggle-gallery" class="btn btn-accent" style="font-size: 11px; padding: 6px 8px; justify-content: center; display: none; width: 100%; margin-top: 8px;">
-            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 4px;"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
-            View Gallery
-          </button>
-        </section>
+    <section id="welcome" aria-labelledby="welcome-title">
+      <button id="dropzone" aria-labelledby="choose-images" aria-describedby="supported-formats">
+        <svg class="landscape" viewBox="0 0 260 140" aria-hidden="true">
+          <defs>
+            <linearGradient id="sky" x2="0" y2="1">
+              <stop stop-color="#544563"/><stop offset=".51" stop-color="#e68861"/><stop offset=".78" stop-color="#ffd48d"/>
+            </linearGradient>
+            <clipPath id="frame"><rect x="10" y="6" width="240" height="128" rx="13"/></clipPath>
+          </defs>
+          <g clip-path="url(#frame)">
+            <path fill="url(#sky)" d="M0 0h260v140H0z"/>
+            <circle cx="163" cy="65" r="24" fill="#fff0bc"/>
+            <path fill="#ad6255" d="M0 83 39 61 74 78 128 46 158 78 208 57 253 75V140H0Z"/>
+            <path fill="#603f50" d="M0 56 33 49 83 88 117 72 165 99 222 62 260 84V140H0Z"/>
+            <path fill="#322e43" d="M0 75 82 109 122 95 161 105 205 87 260 100V140H0Z"/>
+            <path fill="#171921" d="M0 94 84 127 158 114 193 102 260 80V140H0Z"/>
+            <path fill="#162137" opacity=".53" d="M0 0h119v140H0z"/>
+          </g>
+          <path stroke="#fff4dd" stroke-width="2" d="M119 1v138"/>
+          <circle cx="119" cy="70" r="10" fill="#fff4dd"/>
+          <path fill="#533e38" d="m112 70 4-4v8zm14 0-4-4v8z"/>
+        </svg>
+        <span id="welcome-title">Drop images here</span>
+        <span id="supported-formats">JXR, AVIF, EXR, HDR, PNG, JPEG or WebP</span>
+        <span class="primary" id="choose-images">Choose images</span>
+      </button>
+      <p>Files stay on your device.</p>
+      <select id="select-example-scene" aria-label="Try an example" hidden></select>
+    </section>
 
-        <!-- Example Scenes -->
-        <section class="control-section">
-          <h2>Example Gallery</h2>
-          <div class="control-group">
-            <select id="select-example-scene" class="select-example" aria-label="Example scene">
-              <option value="" disabled selected>Select an example game scene...</option>
-            </select>
-          </div>
-          <div id="example-details" class="example-details" style="display: none; margin-top: 10px; font-size: 11px; padding: 10px; background: rgba(255,255,255,0.02); border: 1px solid var(--panel-border); border-left: 3px solid var(--accent-cyan); border-radius: 6px; flex-direction: column; gap: 6px;">
-            <div style="font-weight: 600; color: var(--accent-cyan); font-family: var(--font-display); font-size: 12px;" id="example-game-title">Game Title</div>
-            <div id="example-game-desc" style="opacity: 0.8; font-family: var(--font-body); font-size: 11px;">Source: Native HDR | Scene 1</div>
-            <div id="example-game-tags" class="example-tags" style="display: flex; gap: 4px; flex-wrap: wrap; margin-top: 2px;"></div>
-          </div>
-        </section>
+    <section id="workspace" aria-label="Image preview" hidden>
+      <div id="canvas-container">
+        <canvas id="hdr-canvas" tabindex="0" aria-label="Image preview" aria-describedby="canvas-help"></canvas>
+        <span id="canvas-help" hidden>Use plus and minus to zoom, arrow keys to pan and Home to fit.</span>
+        <p id="renderer-status" role="status" hidden></p>
+      </div>
+      <div id="viewer-controls">
+        <label><input id="compare" type="checkbox"> Compare</label>
+        <label id="split-control" hidden>Clamped
+          <input id="split-position" aria-label="Comparison position" type="range" min="0" max="100" value="50"> Result
+        </label>
+        <label id="native-option" hidden title="Requires an HDR display and HDR enabled in the operating system">
+          <input type="checkbox" id="checkbox-native-hdr"> HDR preview
+        </label>
+        <div class="zoom">
+          <button id="zoom-out" aria-label="Zoom out">−</button>
+          <button id="btn-reset" title="Fit image to window">Fit</button>
+          <button id="zoom-in" aria-label="Zoom in">+</button>
+        </div>
+      </div>
+      <div id="gallery-bar" hidden>
+        <button id="btn-gallery-prev" aria-label="Previous image">‹</button>
+        <div id="gallery-track" role="group" aria-label="Opened images"></div>
+        <button id="btn-gallery-next" aria-label="Next image">›</button>
+      </div>
+    </section>
 
-        <!-- Image Metadata -->
-        <section class="control-section">
-          <h2>Image Metadata</h2>
-          <div id="metadata-empty" class="help-guide">No file loaded. Upload a file or generate a test image.</div>
-          <div id="metadata-details" class="meta-grid" style="display: none;">
-            <div class="meta-label">Name:</div>
-            <div id="meta-name" class="meta-value">-</div>
-            
-            <div class="meta-label">Format:</div>
-            <div id="meta-format" class="meta-value">-</div>
-            
-            <div class="meta-label">Dimensions:</div>
-            <div id="meta-resolution" class="meta-value">-</div>
-            
-            <div class="meta-label">Bit Depth:</div>
-            <div id="meta-depth" class="meta-value">-</div>
-            
-            <div class="meta-label">Channels:</div>
-            <div id="meta-channels" class="meta-value">-</div>
-
-            <div class="meta-label">Peak Brightness:</div>
-            <div id="meta-peak-nits" class="meta-value">-</div>
+    <aside id="settings" aria-label="Conversion settings" hidden>
+      <section id="export" aria-label="Download">
+        <label for="select-export-format">Export as</label>
+        <select id="select-export-format" aria-describedby="export-hint">
+          <optgroup label="SDR">
+            <option value="png">PNG · 8-bit SDR</option>
+            <option value="jpeg">JPEG</option>
+            <option value="webp">WebP</option>
+            <option value="png16sdr">PNG · 16-bit SDR</option>
+          </optgroup>
+          <optgroup label="HDR">
+            <option value="png16pq">PNG · 16-bit HDR PQ</option>
+            <option value="png16hlg">PNG · 16-bit HDR HLG</option>
+            <option value="png16hdr">PNG · 16-bit HDR Linear</option>
+            <option value="hdr">Radiance HDR (RGBE)</option>
+          </optgroup>
+        </select>
+        <p id="export-hint" hidden></p>
+        <div class="download-actions">
+          <button class="primary" id="btn-export" disabled>Download image</button>
+          <button id="btn-batch-start" hidden></button>
+        </div>
+      </section>
+      <div id="settings-scroll">
+        <details id="export-options" hidden>
+          <summary>Export options</summary>
+          <div id="jpeg-quality-group" class="range" hidden>
+            <label for="slider-jpeg-quality">Quality</label><output id="val-jpeg-quality" for="slider-jpeg-quality">90%</output>
+            <input type="range" id="slider-jpeg-quality" min="50" max="100" value="90">
           </div>
-          <p id="meta-warnings" class="image-warnings" role="status" hidden></p>
-        </section>
-
-        <!-- Presets & Profiles -->
-        <section class="control-section">
-          <h2>Presets & Profiles</h2>
-          <div class="control-group">
-            <div class="control-header">
-              <label class="control-label" for="select-preset">Profile / Preset</label>
-            </div>
-            <select id="select-preset">
-              <optgroup label="Default Presets" id="presets-default">
-                <!-- Default presets will be injected here -->
-              </optgroup>
-              <optgroup label="Custom Presets" id="presets-custom">
-                <!-- Custom presets will be injected here -->
-              </optgroup>
-            </select>
-          </div>
-          <div class="control-group" id="group-save-preset">
-            <div class="control-header">
-              <label class="control-label" for="input-preset-name">Save Current Settings</label>
-            </div>
-            <div style="display: flex; gap: 8px;">
-              <input type="text" id="input-preset-name" placeholder="Preset Name..." style="flex: 1; background: rgba(255, 255, 255, 0.05); border: 1px solid var(--panel-border); color: var(--text-primary); padding: 8px 12px; border-radius: 6px; font-size: 13px; outline: none; transition: border-color var(--transition-speed);" />
-              <button id="btn-save-preset" class="btn btn-accent" style="padding: 8px 12px; font-size: 12px;">Save</button>
-            </div>
-          </div>
-          <div id="custom-preset-actions" style="display: none; justify-content: flex-end; margin-top: 8px;">
-            <button id="btn-delete-preset" class="btn btn-secondary" style="font-size: 11px; padding: 4px 8px; color: #ef4444; border-color: rgba(239, 68, 68, 0.2); background: rgba(239, 68, 68, 0.05);">
-              Delete Preset
-            </button>
-          </div>
-        </section>
-
-        <!-- HDR Calibration -->
-        <section class="control-section">
-          <h2>HDR Calibration</h2>
-          
-          <div class="control-group">
-            <div class="control-header">
-              <label class="control-label" for="select-sdr-white">SDR White Point (Nits)</label>
-            </div>
-            <select id="select-sdr-white">
-              <option value="80">80 nits (Standard scRGB)</option>
-              <option value="200" selected>200 nits (Default Windows)</option>
-              <option value="203">203 nits (ITU-R BT.2408)</option>
-              <option value="300">300 nits (Bright Display)</option>
-              <option value="custom">Custom...</option>
-            </select>
-          </div>
-
-          <div class="control-group" id="group-custom-sdr-white" style="display: none;">
-            <div class="control-header">
-              <label class="control-label" for="slider-sdr-white">SDR White Brightness</label>
-              <span id="val-sdr-white" class="control-value">200 nits</span>
-            </div>
-            <input type="range" id="slider-sdr-white" min="80" max="400" step="1" value="200" />
-          </div>
-
-          <div class="control-group">
-            <div class="control-header">
-              <label class="control-label" for="select-target-peak">Target Peak HDR (Nits)</label>
-            </div>
-            <select id="select-target-peak">
-              <option value="400">400 nits (Low HDR / OLED)</option>
-              <option value="600">600 nits (Mid HDR)</option>
-              <option value="1000" selected>1000 nits (Recommended / Standard)</option>
-              <option value="1500">1500 nits (Bright HDR)</option>
-              <option value="2000">2000 nits (Extreme HDR)</option>
-              <option value="4000">4000 nits (Dolby Vision peak)</option>
-              <option value="custom">Custom...</option>
-            </select>
-          </div>
-
-          <div class="control-group" id="group-custom-target-peak" style="display: none;">
-            <div class="control-header">
-              <label class="control-label" for="slider-target-peak">Target Brightness</label>
-              <span id="val-target-peak" class="control-value">1000 nits</span>
-            </div>
-            <input type="range" id="slider-target-peak" min="400" max="4000" step="50" value="1000" />
-          </div>
-
-          <div class="control-group" style="display: flex; align-items: center; gap: 8px; margin-top: 12px;">
-            <input type="checkbox" id="checkbox-auto-exposure" style="cursor: pointer; width: 16px; height: 16px;" />
-            <label class="control-label" for="checkbox-auto-exposure" style="cursor: pointer; margin-bottom: 0;">Auto Exposure Correction</label>
-          </div>
-
-          <div class="control-group" id="group-smart-upmix" style="display: flex; align-items: center; gap: 8px; margin-top: 12px;">
-            <input type="checkbox" id="checkbox-smart-upmix" checked style="cursor: pointer; width: 16px; height: 16px;" />
-            <label class="control-label" for="checkbox-smart-upmix" style="cursor: pointer; margin-bottom: 0;">Smart SDR-to-HDR Upmix</label>
-          </div>
-        </section>
-
-        <!-- Display Mode -->
-        <section class="control-section">
-          <h2>Display Mode</h2>
-          
-          <div class="control-group">
-            <div class="control-header">
-              <label class="control-label" for="select-preview-mode">Preview Mode</label>
-            </div>
-            <select id="select-preview-mode">
-              <option value="split" selected>Comparison (Split-screen V)</option>
-              <option value="split-h">Comparison (Split-screen H)</option>
-              <option value="side-by-side">Comparison (Side-by-Side)</option>
-              <option value="blend">Comparison (Opacity Blend)</option>
-              <option value="hdr">HDR Only (Tone-mapped)</option>
-              <option value="sdr">SDR Only (Clamped)</option>
-            </select>
-          </div>
-
-          <div class="control-group" id="group-blend-opacity" style="display: none;">
-            <div class="control-header">
-              <label class="control-label" for="slider-blend-opacity">Blend Opacity</label>
-              <span id="val-blend-opacity" class="control-value">50%</span>
-            </div>
-            <input type="range" id="slider-blend-opacity" min="0" max="100" step="1" value="50" />
-          </div>
-
-          <div class="control-group" style="display: flex; align-items: center; gap: 8px; margin-top: 12px;">
-            <input type="checkbox" id="checkbox-native-hdr" style="cursor: pointer; width: 16px; height: 16px;" />
-            <label class="control-label" for="checkbox-native-hdr" style="cursor: pointer; margin-bottom: 0;">HDR Monitor Mode (Experimental)</label>
-          </div>
-          
-          <!-- HDR Status and Capability Card -->
-          <div class="hdr-status-card" id="hdr-status-card">
-            <button type="button" class="hdr-status-header accordion-trigger" id="hdr-status-header" aria-expanded="false" aria-controls="hdr-status-content">
-              <span class="hdr-status-title" style="margin-bottom: 0;">HDR Capabilities Status</span>
-              <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="chevron" id="hdr-status-chevron" style="transition: transform 0.2s ease;"><path d="m6 9 6 6 6-6"/></svg>
-            </button>
-            
-            <div class="hdr-status-content" id="hdr-status-content" style="display: none; flex-direction: column; gap: 10px; margin-top: 10px;">
-              <div class="hdr-status-row">
-                <span class="status-label">Browser API:</span>
-                <span id="hdr-api-status" class="status-badge status-loading" role="status" aria-live="polite">Checking...</span>
-              </div>
-              <div class="hdr-status-row">
-                <span class="status-label">OS & Display:</span>
-                <span id="hdr-display-status" class="status-badge status-loading" role="status" aria-live="polite">Checking...</span>
-              </div>
-              <div class="hdr-status-row">
-                <span class="status-label">Active Mode:</span>
-                <span id="hdr-active-mode-status" class="status-badge status-sdr" role="status" aria-live="polite">SDR Mode</span>
-              </div>
-
-              <!-- Warning notice shown when HDR mode is checked -->
-              <div class="help-guide" id="native-hdr-help" style="font-size: 10px; margin-top: 6px; opacity: 0.9; display: none; line-height: 1.4; color: var(--accent-orange); border-left: 2px solid var(--accent-orange); padding-left: 6px;">
-                Requires active HDR settings in the OS, and compatible hardware. In Chrome/Edge, enable <code>chrome://flags/#enable-experimental-web-platform-features</code> if needed.
-              </div>
-              
-              <div class="hdr-status-divider"></div>
-              
-              <div class="hdr-features-grid">
-                <div class="hdr-feature-category">
-                  <span class="hdr-feature-title">Works Everywhere (SDR & HDR Displays)</span>
-                  <ul class="hdr-feature-list">
-                    <li>✓ Load JXR, OpenEXR, Radiance HDR</li>
-                    <li>✓ Exposure, Calibration & Game Presets</li>
-                    <li>✓ Color Grading & False Color View</li>
-                    <li>✓ <strong>SDR & High-Precision HDR Exports</strong></li>
-                  </ul>
-                </div>
-                <div class="hdr-feature-category">
-                  <span class="hdr-feature-title">Requires HDR Monitor Mode</span>
-                  <ul class="hdr-feature-list">
-                    <li>⚡ Native Rec.2100 PQ Screen Colors</li>
-                    <li>⚡ Brightness peaks above 100 nits</li>
-                  </ul>
-                </div>
-              </div>
-              
-              <button type="button" id="hdr-instructions-toggle" class="hdr-instructions-toggle accordion-trigger" aria-expanded="false" aria-controls="hdr-instructions-content">
-                <span>Setup Instructions</span>
-                <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="chevron"><path d="m6 9 6 6 6-6"/></svg>
-              </button>
-              
-              <div id="hdr-instructions-content" class="hdr-instructions-content" style="display: none;">
-                <ol>
-                  <li>Enable HDR in your system settings (Windows: HDR toggle / macOS: High Dynamic Range checkbox).</li>
-                  <li>In Chrome/Edge, search for <code>chrome://flags/#enable-experimental-web-platform-features</code> and set to <strong>Enabled</strong>.</li>
-                  <li>Restart the browser and check <strong>HDR Monitor Mode</strong> above.</li>
-                </ol>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- Visualizations -->
-        <section class="control-section">
-          <h2>Visualizations</h2>
-          <div class="control-group" style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
-            <input type="checkbox" id="checkbox-heatmap" style="cursor: pointer; width: 16px; height: 16px;" />
-            <label class="control-label" for="checkbox-heatmap" style="cursor: pointer; margin-bottom: 0; user-select: none;">False Color Heatmap</label>
-          </div>
-          <div class="control-group" style="display: flex; align-items: center; gap: 8px;">
-            <input type="checkbox" id="checkbox-clipping" style="cursor: pointer; width: 16px; height: 16px;" />
-            <label class="control-label" for="checkbox-clipping" style="cursor: pointer; margin-bottom: 0; user-select: none;">Highlight Clipping Zebra</label>
-          </div>
-        </section>
-
-        <!-- Tone Mapping Settings -->
-        <section class="control-section">
-          <h2>Tone Mapping</h2>
-          
-
-          <div class="control-group">
-            <div class="control-header">
-              <label class="control-label" for="select-operator">Operator</label>
-            </div>
-            <select id="select-operator">
-              <option value="2" selected>ACES Filmic</option>
-              <option value="3">Hable</option>
-              <option value="4">Lottes Filmic</option>
-              <option value="5">Uchimura</option>
-              <option value="1">Reinhard</option>
-              <option value="0">Linear / Clamp</option>
-            </select>
-          </div>
-
-          <!-- Operator Info Card (Collapsible) -->
-          <div class="operator-info-card" id="operator-info-card">
-            <button type="button" class="operator-info-header accordion-trigger" id="operator-info-header" aria-expanded="false" aria-controls="operator-info-content">
-              <span class="info-title">About this Operator</span>
-              <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="chevron" id="operator-info-chevron" style="transition: transform 0.2s ease;"><path d="m6 9 6 6 6-6"/></svg>
-            </button>
-            <div class="operator-info-content" id="operator-info-content" style="display: none;">
-              <h3 id="operator-info-name">ACES Filmic</h3>
-              <p id="operator-info-desc">Academy Color Encoding System standard. A high-contrast cinematic S-curve with natural highlight roll-off and rich color retention.</p>
-              <div class="operator-info-details">
-                <div class="detail-row">
-                  <span class="detail-label">Characteristics:</span>
-                  <span id="operator-info-char" class="detail-value">High contrast, cinematic S-curve</span>
-                </div>
-                <div class="detail-row">
-                  <span class="detail-label">Best for / Used in:</span>
-                  <span id="operator-info-usage" class="detail-value">Cyberpunk 2077, Spider-Man</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div class="control-group">
-            <div class="control-header">
-              <label class="control-label" for="slider-exposure">Exposure (Stops)</label>
-              <span id="val-exposure" class="control-value">0.00</span>
-            </div>
-            <input type="range" id="slider-exposure" min="-5" max="5" step="0.05" value="0" />
-          </div>
-
-          <div class="control-group">
-            <div class="control-header">
-              <label class="control-label" for="slider-gamma">Gamma</label>
-              <span id="val-gamma" class="control-value">2.20</span>
-            </div>
-            <input type="range" id="slider-gamma" min="1.0" max="3.0" step="0.05" value="2.2" />
-          </div>
-
-          <div class="control-group">
-            <div class="control-header">
-              <label class="control-label" for="slider-contrast">Contrast</label>
-              <span id="val-contrast" class="control-value">1.00</span>
-            </div>
-            <input type="range" id="slider-contrast" min="0.5" max="2.0" step="0.05" value="1.0" />
-          </div>
-
-          <div class="control-group" id="group-sdr-boost">
-            <div class="control-header">
-              <label class="control-label" for="slider-sdr-boost">SDR-to-HDR Boost</label>
-              <span id="val-sdr-boost" class="control-value">1.00x</span>
-            </div>
-            <input type="range" id="slider-sdr-boost" min="1.0" max="10.0" step="0.1" value="1.0" disabled />
-          </div>
-        </section>
-
-        <!-- Color Grading -->
-        <section class="control-section">
-          <h2>Color Grading</h2>
-          
-          <div class="control-group">
-            <div class="control-header">
-              <label class="control-label" for="slider-saturation">Saturation</label>
-              <span id="val-saturation" class="control-value">1.00</span>
-            </div>
-            <input type="range" id="slider-saturation" min="0.0" max="2.0" step="0.05" value="1.00" />
-          </div>
-
-          <div class="control-group">
-            <div class="control-header">
-              <label class="control-label" for="slider-highlights">Highlights</label>
-              <span id="val-highlights" class="control-value">0.00</span>
-            </div>
-            <input type="range" id="slider-highlights" min="-1.0" max="1.0" step="0.05" value="0.00" />
-          </div>
-
-          <div class="control-group">
-            <div class="control-header">
-              <label class="control-label" for="slider-shadows">Shadows</label>
-              <span id="val-shadows" class="control-value">0.00</span>
-            </div>
-            <input type="range" id="slider-shadows" min="-1.0" max="1.0" step="0.05" value="0.00" />
-          </div>
-
-          <div class="control-group">
-            <div class="control-header">
-              <label class="control-label" for="slider-color-temp">Color Temp</label>
-              <span id="val-color-temp" class="control-value">0.00</span>
-            </div>
-            <input type="range" id="slider-color-temp" min="-1.0" max="1.0" step="0.05" value="0.00" />
-          </div>
-
-          <div class="control-group">
-            <div class="control-header">
-              <label class="control-label" for="slider-color-tint">Tint</label>
-              <span id="val-color-tint" class="control-value">0.00</span>
-            </div>
-            <input type="range" id="slider-color-tint" min="-1.0" max="1.0" step="0.05" value="0.00" />
-          </div>
-        </section>
-
-        <!-- Export / Conversion -->
-        <section class="control-section">
-          <h2>Export / Conversion</h2>
-          
-          <div class="control-group">
-            <div class="control-header">
-              <label class="control-label" for="select-export-format">Output Format</label>
-            </div>
-            <select id="select-export-format">
-              <option value="png">PNG (SDR, 8-bit)</option>
-              <option value="png10sdr">PNG (SDR, 10-bit precision in 16-bit container)</option>
-              <option value="png10pq">PNG (HDR, 10-bit precision in 16-bit container, PQ BT.2100)</option>
-              <option value="png10hlg">PNG (HDR, 10-bit precision in 16-bit container, HLG BT.2100)</option>
-              <option value="png10hdr">PNG (HDR, 10-bit precision in 16-bit container, Linear Rec.709)</option>
-              <option value="png12sdr">PNG (SDR, 12-bit precision in 16-bit container)</option>
-              <option value="png12pq">PNG (HDR, 12-bit precision in 16-bit container, PQ BT.2100)</option>
-              <option value="png12hlg">PNG (HDR, 12-bit precision in 16-bit container, HLG BT.2100)</option>
-              <option value="png12hdr">PNG (HDR, 12-bit precision in 16-bit container, Linear Rec.709)</option>
-              <option value="png16sdr">PNG (SDR, 16-bit)</option>
-              <option value="png16pq">PNG (HDR, 16-bit PQ BT.2100)</option>
-              <option value="png16hlg">PNG (HDR, 16-bit HLG BT.2100)</option>
-              <option value="png16hdr">PNG (HDR, 16-bit Linear Rec.709)</option>
-              <option value="webp">WebP (SDR, 8-bit)</option>
-              <option value="jpeg">JPEG (SDR, 8-bit)</option>
-              <option value="hdr">Radiance HDR (RGBE, HDR)</option>
-            </select>
-          </div>
-
-          <div class="control-group">
-            <div class="control-header">
-              <label class="control-label" for="select-export-alpha-mode">Transparency</label>
-            </div>
-            <select id="select-export-alpha-mode">
-              <option value="preserve" selected>Preserve transparency</option>
-              <option value="flatten">Flatten on white</option>
-              <option value="opaque">Make opaque, keep pixel colors</option>
-            </select>
-          </div>
-
-          <div class="control-group export-pixel-mode-group" id="export-pixel-mode-group" hidden>
-            <div class="control-header">
-              <label class="control-label" for="select-export-pixel-mode">Radiance HDR pixels</label>
-            </div>
+          <div id="export-pixel-mode-group" hidden>
+            <label for="select-export-pixel-mode">Pixels</label>
             <select id="select-export-pixel-mode">
-              <option value="processed" selected>Apply image adjustments</option>
-              <option value="original">Export original pixel values</option>
+              <option value="processed">With adjustments</option>
+              <option value="original">Original pixel values</option>
             </select>
           </div>
-
-          <div class="control-group" id="jpeg-quality-group" style="display: none;">
-            <div class="control-header">
-              <label class="control-label" for="slider-jpeg-quality">JPEG Quality</label>
-              <span id="val-jpeg-quality" class="control-value">90%</span>
-            </div>
-            <input type="range" id="slider-jpeg-quality" min="50" max="100" step="1" value="90" />
+          <div id="alpha-group" hidden>
+            <label for="select-export-alpha-mode">Transparency</label>
+            <select id="select-export-alpha-mode">
+              <option value="preserve">Preserve</option>
+              <option value="flatten">Flatten on white</option>
+              <option value="opaque">Ignore alpha</option>
+            </select>
+            <p id="alpha-note" role="status" hidden></p>
           </div>
-
-          <div style="display: flex; gap: 8px; margin-top: 16px;">
-            <button id="btn-export" class="btn btn-primary" style="flex: 1;">Export Image</button>
-            <button id="btn-reset" class="btn btn-secondary" type="button" title="Reset view" aria-label="Reset zoom and image position">
-              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
-            </button>
-          </div>
-        </section>
-
-        <!-- Navigation & Shortcuts Instructions -->
-        <section class="control-sectionHelp" style="padding: 20px; font-size: 12px;">
-          <h2 style="font-size: 11px; margin-bottom: 8px;">Navigation & Shortcuts</h2>
-          <ul class="help-guide">
-            <li><strong>Zoom:</strong> Mouse wheel or the viewer Zoom buttons; keyboard: + and −</li>
-            <li><strong>Move image:</strong> Drag the image or use the viewer arrow buttons; keyboard: arrow keys when the preview is focused</li>
-            <li><strong>Comparison:</strong> Drag the divider or adjust the Comparison position slider with the keyboard</li>
-          </ul>
-        </section>
-      </aside>
-
-      <!-- Main Viewport Area with WebGL Canvas -->
-      <div class="viewport-container">
-        
-        <!-- Gallery Bar -->
-        <div id="gallery-bar" class="gallery-bar" style="display: none;">
-          <div class="gallery-bar-header">
-            <span class="gallery-bar-title">Image Gallery</span>
-            <span id="gallery-count" class="gallery-count">0 items</span>
-            <div style="flex: 1;"></div>
-            <button id="btn-gallery-prev" class="gallery-nav-btn" type="button" title="Previous image" aria-label="Previous image">
-              <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m15 18-6-6 6-6"/></svg>
-            </button>
-            <button id="btn-gallery-next" class="gallery-nav-btn" type="button" title="Next image" aria-label="Next image">
-              <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6 9-6"/></svg>
-            </button>
-            <button id="btn-gallery-close" class="gallery-close-btn" type="button" title="Close gallery" aria-label="Close gallery">
-              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
-            </button>
-          </div>
-          <div id="gallery-track" class="gallery-track">
-            <!-- Thumbnails will be injected here -->
-          </div>
+        </details>
+        <div id="batch-report" hidden>
+          <p id="batch-status" role="status"></p>
+          <details id="batch-report-details" hidden>
+            <summary id="batch-report-title"></summary>
+            <ul id="batch-issues" class="warning"></ul>
+          </details>
         </div>
-        
-        <div class="split-instructions visually-hidden">
-          Comparison Slider: Left side is <span>Standard SDR (Clamped)</span>, right side is <span>Processed HDR</span>
-        </div>
-
-        <!-- Floating Viewport Labels -->
-        <div id="viewport-label-left" class="viewport-label viewport-label-left" style="display: none;">SDR (Clamped)</div>
-        <div id="viewport-label-right" class="viewport-label viewport-label-right" style="display: none;">HDR (ACES Filmic)</div>
-
-        <div id="canvas-container" class="canvas-wrapper">
-          <canvas id="hdr-canvas" role="img" aria-label="Image preview. Use the viewer controls to zoom, move the image, or adjust the comparison divider." aria-describedby="canvas-keyboard-help" tabindex="0"></canvas>
-          <p id="renderer-status" class="renderer-status" role="status" hidden></p>
-          <details id="viewer-accessible-controls" class="viewer-accessible-controls">
-            <summary>Viewer controls</summary>
-            <div class="viewer-controls-body" role="group" aria-label="Image preview controls">
-            <div class="viewer-control-row" role="group" aria-label="Zoom controls">
-              <button type="button" id="a11y-zoom-out" class="viewer-control-button" aria-label="Zoom out">−</button>
-              <button type="button" id="a11y-zoom-in" class="viewer-control-button" aria-label="Zoom in">+</button>
-              <button type="button" id="a11y-reset-view" class="viewer-control-button">Reset view</button>
+        <section>
+          <h2 id="meta-name" tabindex="-1"></h2>
+          <p><span id="meta-resolution"></span> · <span id="meta-format"></span></p>
+          <p><span id="meta-depth"></span><span id="meta-peak-nits" hidden></span></p>
+          <p id="meta-warnings" class="warning" hidden></p>
+        </section>
+        <section>
+          <div class="row"><h2>Adjustments</h2><button class="text" id="reset-grade">Reset</button></div>
+          <label for="select-operator">SDR tone mapping</label>
+          <select id="select-operator">
+            <option value="auto">Auto</option>
+            <option value="2">ACES Filmic</option>
+            <option value="1">Reinhard</option>
+            <option value="3">Hable</option>
+            <option value="4">Lottes</option>
+            <option value="5">Uchimura</option>
+            <option value="0">Linear (clamp)</option>
+          </select>
+          <div id="basic-ranges"></div>
+          <details id="advanced-grade">
+            <summary>More adjustments</summary>
+            <div id="advanced-ranges"></div>
+            <div id="sdr-settings">
+              <div id="boost-range"></div>
+              <label><input type="checkbox" id="checkbox-smart-upmix"> Boost highlights only</label>
             </div>
-            <div class="viewer-pan-controls" role="group" aria-label="Move image">
-              <button type="button" id="a11y-pan-up" class="viewer-control-button" aria-label="Move image up">↑</button>
-              <button type="button" id="a11y-pan-left" class="viewer-control-button" aria-label="Move image left">←</button>
-              <button type="button" id="a11y-pan-down" class="viewer-control-button" aria-label="Move image down">↓</button>
-              <button type="button" id="a11y-pan-right" class="viewer-control-button" aria-label="Move image right">→</button>
-            </div>
-            <div class="viewer-split-control" id="viewer-split-control">
-              <label for="a11y-split-position" id="a11y-split-label">Comparison divider position</label>
-              <input type="range" id="a11y-split-position" min="0" max="100" step="1" value="50" aria-label="Comparison divider position">
-              <output id="a11y-split-value" for="a11y-split-position">50%</output>
-            </div>
+            <div id="relative-settings">
+              <div id="white-range"></div>
+              <label><input type="checkbox" id="checkbox-auto-exposure"> Compensate for 80-nit white</label>
             </div>
           </details>
-          <span class="visually-hidden" id="canvas-keyboard-help">When this preview is focused, use plus or minus to zoom, arrow keys to move the image, and Home to reset the view.</span>
-          <span class="visually-hidden" id="a11y-viewer-status" role="status" aria-live="polite" aria-atomic="true"></span>
-        </div>
-
-        <!-- HUD: Pixel Inspector on mouse hover -->
-        <div id="pixel-hud" class="inspector-hud" style="display: none;">
-          <div class="hud-color-swatch" id="hud-swatch"></div>
-          <div class="hud-item">
-            <span class="hud-label">Position</span>
-            <span class="hud-value" id="hud-pos">X: 0, Y: 0</span>
-          </div>
-          <div class="hud-item">
-            <span class="hud-label">Luminance (Nits)</span>
-            <span class="hud-value nit-val" id="hud-nits">0.00 nits</span>
-          </div>
-          <div class="hud-item">
-            <span class="hud-label">Raw Float RGB</span>
-            <span class="hud-value" id="hud-raw-rgb">R: 0.000, G: 0.000, B: 0.000</span>
-          </div>
-          <div class="hud-item">
-            <span class="hud-label">SDR Color</span>
-            <span class="hud-value" id="hud-sdr-rgb">RGB (0, 0, 0)</span>
-          </div>
-        </div>
-
-        <!-- Histogram Overlay -->
-        <div class="histogram-overlay" id="histogram-overlay">
-          <div class="histogram-header">
-            <h3 id="histogram-title">Luminance Histogram</h3>
-            <div class="histogram-actions">
-              <div class="histogram-controls" id="histogram-controls" style="display: none;">
-                <!-- Channel Filter pills -->
-                <div class="hist-pills-group">
-                  <button class="hist-pill active" data-channel="all">All</button>
-                  <button class="hist-pill" data-channel="lum">Lum</button>
-                  <button class="hist-pill" data-channel="r">R</button>
-                  <button class="hist-pill" data-channel="g">G</button>
-                  <button class="hist-pill" data-channel="b">B</button>
-                </div>
-                <!-- Y-Scale Toggle -->
-                <div class="hist-pills-group">
-                  <button class="hist-pill active" data-scale="log" title="Logarithmic Scale">Log</button>
-                  <button class="hist-pill" data-scale="linear" title="Linear Scale">Lin</button>
-                </div>
-              </div>
-              <button id="btn-histogram-expand" class="hist-btn-action" type="button" title="Expand histogram" aria-label="Expand histogram">
-                <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>
-                </svg>
-              </button>
+          <details>
+            <summary>Saved settings</summary>
+            <div class="row">
+              <select id="select-preset" aria-label="Saved settings"></select>
+              <button id="btn-delete-preset" disabled>Delete</button>
             </div>
-          </div>
-          <div class="histogram-body">
-            <canvas id="histogram-canvas" role="img" aria-label="Luminance histogram for the current image" aria-describedby="histogram-title"></canvas>
-            <div id="histogram-tooltip" class="histogram-tooltip" style="display: none;"></div>
-          </div>
-        </div>
-
-        <!-- Loading Overlay -->
-        <div id="loading-overlay" class="loading-overlay" role="status" aria-live="polite" aria-atomic="true">
-          <div class="spinner"></div>
-          <p id="loading-text" style="font-family: var(--font-display); font-size: 15px; letter-spacing: 0.5px;">Loading WebAssembly decoder...</p>
-        </div>
-
-      </div>
-
-    </div>
-
-    <!-- VIEW 2: BATCH CONVERTER -->
-    <div id="view-batch" class="panel-view" role="tabpanel" aria-labelledby="btn-tab-batch" aria-hidden="true" tabindex="0">
-      
-      <!-- Side Control Panel -->
-      <aside class="sidebar">
-        
-        <!-- Batch Preset Selection -->
-        <section class="control-section">
-          <h2>Apply Settings</h2>
-          <div class="control-group">
-            <div class="control-header">
-              <label class="control-label" for="batch-select-preset">Profile / Preset</label>
-            </div>
-            <select id="batch-select-preset">
-              <option value="current">Use Current Viewer Settings</option>
-              <optgroup label="Default Presets" id="batch-presets-default">
-                <!-- Default presets will be injected here -->
-              </optgroup>
-              <optgroup label="Custom Presets" id="batch-presets-custom">
-                <!-- Custom presets will be injected here -->
-              </optgroup>
-            </select>
-          </div>
+            <form class="row" id="save-preset">
+              <input id="input-preset-name" aria-label="Settings name" placeholder="Settings name" required>
+              <button id="btn-save-preset">Save</button>
+            </form>
+          </details>
         </section>
-
-        <!-- Output Format selection -->
-        <section class="control-section">
-          <h2>Export Configuration</h2>
-          
-          <div class="control-group">
-            <div class="control-header">
-              <label class="control-label" for="batch-select-export-format">Output Format</label>
-            </div>
-            <select id="batch-select-export-format">
-              <option value="png">PNG (SDR, 8-bit)</option>
-              <option value="png10sdr">PNG (SDR, 10-bit precision in 16-bit container)</option>
-              <option value="png10pq">PNG (HDR, 10-bit precision in 16-bit container, PQ BT.2100)</option>
-              <option value="png10hlg">PNG (HDR, 10-bit precision in 16-bit container, HLG BT.2100)</option>
-              <option value="png10hdr">PNG (HDR, 10-bit precision in 16-bit container, Linear Rec.709)</option>
-              <option value="png12sdr">PNG (SDR, 12-bit precision in 16-bit container)</option>
-              <option value="png12pq">PNG (HDR, 12-bit precision in 16-bit container, PQ BT.2100)</option>
-              <option value="png12hlg">PNG (HDR, 12-bit precision in 16-bit container, HLG BT.2100)</option>
-              <option value="png12hdr">PNG (HDR, 12-bit precision in 16-bit container, Linear Rec.709)</option>
-              <option value="png16sdr">PNG (SDR, 16-bit)</option>
-              <option value="png16pq">PNG (HDR, 16-bit PQ BT.2100)</option>
-              <option value="png16hlg">PNG (HDR, 16-bit HLG BT.2100)</option>
-              <option value="png16hdr">PNG (HDR, 16-bit Linear Rec.709)</option>
-              <option value="webp">WebP (SDR, 8-bit)</option>
-              <option value="jpeg">JPEG (SDR, 8-bit)</option>
-              <option value="hdr">Radiance HDR (RGBE, HDR)</option>
-            </select>
-          </div>
-
-          <div class="control-group">
-            <div class="control-header">
-              <label class="control-label" for="batch-select-export-alpha-mode">Transparency</label>
-            </div>
-            <select id="batch-select-export-alpha-mode">
-              <option value="preserve" selected>Preserve transparency</option>
-              <option value="flatten">Flatten on white</option>
-              <option value="opaque">Make opaque, keep pixel colors</option>
-            </select>
-          </div>
-
-          <div class="control-group export-pixel-mode-group" id="batch-export-pixel-mode-group" hidden>
-            <div class="control-header">
-              <label class="control-label" for="batch-select-export-pixel-mode">Radiance HDR pixels</label>
-            </div>
-            <select id="batch-select-export-pixel-mode">
-              <option value="processed" selected>Apply image adjustments</option>
-              <option value="original">Export original pixel values</option>
-            </select>
-          </div>
-
-          <div class="control-group" id="batch-jpeg-quality-group" style="display: none;">
-            <div class="control-header">
-              <label class="control-label" for="batch-slider-jpeg-quality">JPEG Quality</label>
-              <span id="batch-val-jpeg-quality" class="control-value">90%</span>
-            </div>
-            <input type="range" id="batch-slider-jpeg-quality" min="50" max="100" step="1" value="90" />
-          </div>
-
-          <div class="control-group">
-            <div class="control-header">
-              <label class="control-label" for="batch-input-suffix">Filename Suffix</label>
-            </div>
-            <input type="text" id="batch-input-suffix" value="_converted" placeholder="_converted" style="width: 100%; background: rgba(255, 255, 255, 0.05); border: 1px solid var(--panel-border); color: var(--text-primary); padding: 8px 12px; border-radius: 6px; font-size: 13px; outline: none; transition: border-color var(--transition-speed);" />
-          </div>
-
-          <div style="margin-top: 24px;">
-            <button id="btn-batch-start" class="btn btn-primary" style="width: 100%; justify-content: center; font-size: 14px; padding: 12px 16px;">
-              Start Batch Processing
-            </button>
-            <button id="btn-batch-clear" class="btn btn-secondary" style="width: 100%; justify-content: center; margin-top: 10px; font-size: 12px; padding: 8px 12px;">
-              Clear List
-            </button>
-            <button id="btn-batch-cancel" class="btn btn-secondary" type="button" style="width: 100%; justify-content: center; margin-top: 10px; font-size: 12px; padding: 8px 12px;" disabled>
-              Cancel Processing
-            </button>
-          </div>
-        </section>
-
-      </aside>
-
-      <!-- Batch File List Viewport Area -->
-      <div class="viewport-container batch-viewport" style="padding: 30px; display: flex; flex-direction: column; overflow-y: auto;">
-        
-        <div id="batch-dropzone" class="file-dropzone batch-dropzone" role="group" aria-label="Batch file upload area" style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; border-radius: 16px; border: 2px dashed rgba(255, 255, 255, 0.15); min-height: 350px;">
-          <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="var(--accent-cyan)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-bottom: 16px; filter: drop-shadow(var(--shadow-neon));">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/>
-          </svg>
-          <h3 style="font-family: var(--font-display); font-size: 18px; margin-bottom: 8px; color: var(--text-primary);">Batch Image Converter</h3>
-          <p style="color: var(--text-secondary); max-width: 400px; line-height: 1.5; font-size: 13px;">
-            Drag & drop multiple HDR/SDR files or folders here to convert them using your selected preset in one go.
-          </p>
-          <div style="display: flex; gap: 12px; margin-top: 20px;">
-            <button id="btn-batch-select-files" class="btn btn-accent">
-              Select Files
-            </button>
-            <button id="btn-batch-select-folder" class="btn btn-secondary">
-              Select Folder
-            </button>
-          </div>
-          <input type="file" id="batch-file-input" accept=".jxr,.wdp,.hdp,.exr,.hdr,.rgbe,.avif,.avifs,.png,.jpg,.jpeg,.webp" multiple style="display: none;" />
-          <input type="file" id="batch-folder-input" webkitdirectory directory multiple style="display: none;" />
-        </div>
-
-        <div id="batch-list-container" style="display: none; flex: 1; flex-direction: column; height: 100%; min-height: 0;">
-          
-          <!-- Progress Header Card -->
-          <div class="batch-progress-card" style="background: rgba(255,255,255,0.02); border: 1px solid var(--panel-border); border-radius: 12px; padding: 20px; margin-bottom: 20px; display: flex; flex-direction: column; gap: 12px;">
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-              <div>
-                <div style="font-family: var(--font-display); font-size: 16px; font-weight: 600;" id="batch-status-title" role="status" aria-live="polite">Ready to Process</div>
-                <div style="font-size: 12px; color: var(--text-secondary); margin-top: 4px;" id="batch-progress-subtitle" role="status" aria-live="polite">0 files queued</div>
-              </div>
-              <div id="batch-percentage" role="progressbar" aria-label="Batch conversion progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="font-family: var(--font-display); font-size: 24px; font-weight: 700; color: var(--accent-cyan);">0%</div>
-            </div>
-            
-            <div style="width: 100%; height: 6px; background: rgba(255,255,255,0.05); border-radius: 3px; overflow: hidden;">
-              <div id="batch-progress-bar" style="width: 0%; height: 100%; background: linear-gradient(90deg, var(--accent-purple) 0%, var(--accent-cyan) 100%); border-radius: 3px; transition: width 0.2s ease;"></div>
-            </div>
-            <div class="batch-add-actions">
-              <button id="btn-batch-add-files" class="btn btn-secondary" type="button">Add Files</button>
-              <button id="btn-batch-add-folder" class="btn btn-secondary" type="button">Add Folder</button>
-            </div>
-          </div>
-
-          <!-- Files List Table -->
-          <div class="batch-table-scroll" style="flex: 1; overflow-y: auto; background: rgba(0, 0, 0, 0.2); border: 1px solid var(--panel-border); border-radius: 12px; min-height: 0;">
-            <table class="batch-table">
-              <thead>
-                <tr>
-                  <th scope="col" style="width: 40px; text-align: center;">#</th>
-                  <th scope="col">Name</th>
-                  <th scope="col" style="width: 120px;">Format</th>
-                  <th scope="col" style="width: 100px;">Size</th>
-                  <th scope="col" style="width: 140px;">Status</th>
-                  <th scope="col" style="width: 60px; text-align: center;">Action</th>
-                </tr>
-              </thead>
-              <tbody id="batch-table-body">
-                <!-- Injected rows -->
-              </tbody>
-            </table>
-          </div>
-
-        </div>
-
       </div>
-
-    </div>
-
-    <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+    </aside>
   </main>
-
+  <dialog id="export-dialog" aria-labelledby="export-progress">
+    <h2 id="export-progress" role="status"></h2>
+    <button id="btn-cancel-export">Cancel export</button>
+  </dialog>
+  <div id="loading-overlay" role="status"><span id="loading-text"></span></div>
+  <div id="toast" role="status" aria-live="polite"></div>
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>

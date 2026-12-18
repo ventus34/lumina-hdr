@@ -363,25 +363,10 @@ export class WebGLRenderer {
 
     // Set split-screen divider position
     gl.uniform1f(gl.getUniformLocation(this.program, 'u_split_x'), options.splitX ?? 0);
-    gl.uniform1f(gl.getUniformLocation(this.program, 'u_split_y'), options.splitY ?? 0.5);
-
-    // Set comparison mode and blend opacity
-    let compMode = 0;
-    if (options.previewMode === 'split') compMode = 0;
-    else if (options.previewMode === 'split-h') compMode = 1;
-    else if (options.previewMode === 'side-by-side') compMode = 2;
-    else if (options.previewMode === 'blend') compMode = 3;
-    gl.uniform1i(gl.getUniformLocation(this.program, 'u_comparison_mode'), compMode);
-    gl.uniform1f(gl.getUniformLocation(this.program, 'u_blend_opacity'), options.blendOpacity !== undefined ? options.blendOpacity : 0.5);
-
     // Set native HDR uniforms
     gl.uniform1i(gl.getUniformLocation(this.program, 'u_native_hdr'), options.nativeHdr ? 1 : 0);
     gl.uniform1f(gl.getUniformLocation(this.program, 'u_sdr_white'), getReferenceNits({ sdrWhite: options.sdrWhite }));
     gl.uniform1f(gl.getUniformLocation(this.program, 'u_input_white'), inputWhite);
-
-    // Set visualization overlays
-    gl.uniform1i(gl.getUniformLocation(this.program, 'u_heatmap'), options.heatmap ? 1 : 0);
-    gl.uniform1i(gl.getUniformLocation(this.program, 'u_clipping_warning'), options.clippingWarning ? 1 : 0);
 
     // Set smart upmix uniform
     gl.uniform1i(gl.getUniformLocation(this.program, 'u_smart_upmix'), options.smartUpmix ? 1 : 0);

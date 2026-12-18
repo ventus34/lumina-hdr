@@ -1,17 +1,6 @@
 import { DEFAULT_GRADE } from './state.js';
 
 const STORAGE_KEY = 'lumina_custom_presets';
-const MODIFIED = 'modified';
-const DEFAULT_ID = 'aces-filmic';
-const BUILT_IN_PRESETS = new Map([
-  [DEFAULT_ID, { name: 'ACES Filmic (Default)', options: DEFAULT_GRADE }],
-  ['reinhard', { name: 'Reinhard Filmic', options: { ...DEFAULT_GRADE, toneMapper: 1 } }],
-  ['hable', { name: 'Hable (Uncharted)', options: { ...DEFAULT_GRADE, toneMapper: 3 } }],
-  ['lottes', { name: 'Lottes Filmic', options: { ...DEFAULT_GRADE, toneMapper: 4 } }],
-  ['uchimura', { name: 'Uchimura (Gran Turismo)', options: { ...DEFAULT_GRADE, toneMapper: 5 } }],
-  ['linear', { name: 'Linear (Bypass)', options: { ...DEFAULT_GRADE, toneMapper: 0, smartUpmix: false } }]
-]);
-
 const RANGES = {
   exposure: [-5, 5], gamma: [1, 3], contrast: [0.5, 2], sdrBoost: [1, 10],
   sdrWhite: [80, 400], targetPeak: [400, 4000], saturation: [0, 2],
@@ -51,40 +40,25 @@ function createPresetId(presets) {
 export function initPresets({ grade, onApply, notify }) {
   const get = (id) => document.getElementById(id);
   const viewer = get('select-preset');
-  const batch = get('batch-select-preset');
-  const customActions = get('custom-preset-actions');
   const nameInput = get('input-preset-name');
   const storage = {
     getItem: (key) => window.localStorage.getItem(key),
     setItem: (key, value) => window.localStorage.setItem(key, value)
   };
-  const makeOptions = (presets) => Array.from(presets, ([id, preset]) => new Option(preset.name, id));
-  const refresh = (selected = viewer.value) => {
-    const prevBatch = batch.value;
+  const remove = get('btn-delete-preset');
+  const refresh = (selected = '') => {
     const custom = readCustomPresets(storage);
-    for (const prefix of ['', 'batch-']) {
-      const group = get(prefix + 'presets-custom');
-      const options = makeOptions(custom);
-      if (!options.length) {
-        const empty = new Option('(None saved)');
-        empty.disabled = true;
-        options.push(empty);
-      }
-      group.replaceChildren(...options);
-    }
+    const placeholder = new Option(custom.size ? 'Apply saved settings…' : 'No saved settings', '');
+    placeholder.disabled = true;
+    viewer.replaceChildren(placeholder, ...Array.from(custom, ([id, preset]) => new Option(preset.name, id)));
     viewer.value = selected;
-    if (!viewer.value) viewer.value = DEFAULT_ID;
-    batch.value = prevBatch;
-    if (!batch.value) batch.value = 'current';
-    customActions.style.display = custom.has(viewer.value) ? 'flex' : 'none';
+    viewer.disabled = !custom.size;
+    remove.disabled = !custom.has(selected);
   };
 
-  function apply(id) {
-    const preset = BUILT_IN_PRESETS.get(id) || readCustomPresets(storage).get(id);
-    if (!preset) return;
-    Object.assign(grade, preset.options);
+  function apply(options, id) {
+    Object.assign(grade, options);
     onApply();
-    viewer.querySelector(`option[value="${MODIFIED}"]`)?.remove();
     refresh(id);
   }
 
@@ -99,12 +73,15 @@ export function initPresets({ grade, onApply, notify }) {
     }
   }
 
-  get('presets-default').replaceChildren(...makeOptions(BUILT_IN_PRESETS));
-  get('batch-presets-default').replaceChildren(...makeOptions(BUILT_IN_PRESETS));
-  refresh(DEFAULT_ID);
-  viewer.addEventListener('change', () => apply(viewer.value));
+  refresh();
+  viewer.addEventListener('change', () => {
+    const preset = readCustomPresets(storage).get(viewer.value);
+    if (preset) apply(preset.options, viewer.value);
+  });
+  get('reset-grade').addEventListener('click', () => apply(DEFAULT_GRADE));
 
-  get('btn-save-preset').addEventListener('click', () => {
+  get('save-preset').addEventListener('submit', (event) => {
+    event.preventDefault();
     const name = nameInput.value.trim();
     if (!name) {
       notify('Enter a name for the preset.', 'warning');
@@ -114,30 +91,24 @@ export function initPresets({ grade, onApply, notify }) {
     const id = createPresetId(custom);
     custom.set(id, { name, options: normalizeGrade(grade) });
     if (!store(custom)) return;
-    viewer.querySelector(`option[value="${MODIFIED}"]`)?.remove();
     refresh(id);
     nameInput.value = '';
     notify(`Saved preset “${name}”.`);
   });
-  get('btn-delete-preset').addEventListener('click', () => {
+  remove.addEventListener('click', () => {
     const custom = readCustomPresets(storage);
     const preset = custom.get(viewer.value);
     if (!preset) return;
     custom.delete(viewer.value);
     if (!store(custom)) return;
-    apply(DEFAULT_ID);
+    refresh();
     notify(`Deleted preset “${preset.name}”.`);
   });
 
   return {
     markModified() {
-      if (!viewer.querySelector(`option[value="${MODIFIED}"]`)) viewer.prepend(new Option('Custom (modified)', MODIFIED));
-      viewer.value = MODIFIED;
-      customActions.style.display = 'none';
-    },
-    batchOptions() {
-      const preset = BUILT_IN_PRESETS.get(batch.value) || readCustomPresets(storage).get(batch.value);
-      return { ...(preset?.options ?? grade) };
+      viewer.value = '';
+      remove.disabled = true;
     }
   };
 }
